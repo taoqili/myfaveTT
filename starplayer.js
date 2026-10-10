@@ -6284,6 +6284,8 @@ render();
   function injectStyles() {
     const s = document.createElement('style');
     s.textContent = `
+      /* The logo links out to the viewer's website; keep it a plain logo */
+      header .logo { pointer-events: none !important; cursor: default !important; }
       /* ── Exact time after the viewer's "Last run: today." ── */
       p[data-sp-lastrun]::after { content: ' ' attr(data-sp-lastrun); opacity: 0.75; }
 
