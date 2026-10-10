@@ -1230,13 +1230,18 @@
   // ── Sort order for the stars, username and review grids ──────────────────
   // Latest/Oldest use the video's post date, Popular its like count. The review page also offers
   // "Best match", which keeps the order the model ranked its suggestions in.
+  // The Stars grid in AI mode has its own remembered sort (default: best match)
+  function sortPage(page) { return page === 'stars' && labelMode === 'ai' ? 'stars-ai' : page; }
+
   function sortOptions(page) {
+    page = sortPage(page);
     const opts = [['latest', 'Latest'], ['popular', 'Popular'], ['oldest', 'Oldest']];
-    return page === 'autotag' ? [['score', 'Best match'], ...opts] : opts;
+    return page === 'autotag' || page === 'stars-ai' ? [['score', 'Best match'], ...opts] : opts;
   }
 
   function getSort(page) {
-    const fallback = page === 'autotag' ? 'score' : 'latest';
+    page = sortPage(page);
+    const fallback = page === 'autotag' || page === 'stars-ai' ? 'score' : 'latest';
     try {
       const v = localStorage.getItem('sp_sort_' + page);
       if (sortOptions(page).some(([k]) => k === v)) return v;
@@ -1245,6 +1250,7 @@
   }
 
   function saveSort(page, mode) {
+    page = sortPage(page);
     try { localStorage.setItem('sp_sort_' + page, mode); } catch (_) {}
   }
 
@@ -1509,7 +1515,7 @@
     if (!starsViewEl) return;
     // Re-rendering after a tag/star/level change must not throw you back to the top of a long list:
     // remember how far the same view was loaded and scrolled
-    const viewKey = [activeView, [...activeGroupIds].sort().join(','), [...activeLvl].sort().join(','), getSort('stars')].join('|');
+    const viewKey = [activeView, [...activeGroupIds].sort().join(','), [...activeLvl].sort().join(','), getSort('stars'), labelMode, activeAiTag].join('|');
     const prevGrid = starsViewEl.querySelector('#stars-grid');
     const keep = (prevGrid && starsViewKey === viewKey)
       ? { loaded: prevGrid.querySelectorAll('.stars-grid-card').length, scroll: prevGrid.scrollTop }
@@ -1517,6 +1523,7 @@
     starsViewKey = viewKey;
     releaseGridPreviews(starsViewEl);
     starsViewEl.innerHTML = '';
+    if (labelMode === 'ai') { renderAiStarsView(keep); return; }
 
     // ── Sidebar ──────────────────────────────────────────────────────────────
     const sidebar = document.createElement('div');
@@ -2079,7 +2086,7 @@
     if (isVideoGrid) observeGridPreviews(grid);
   }
 
-  function buildStarsGridCard(star, authorName, desc, onRemoveOverride) {
+  function buildStarsGridCard(star, authorName, desc, onRemoveOverride, noRemove) {
     const card = document.createElement('div');
     card.className = 'stars-grid-card';
 
@@ -2115,7 +2122,7 @@
         saveGroups(); renderStarsView();
       }
     });
-    if (activeView !== '__tagged__' && activeView !== '__disappeared__') cover.appendChild(rmBtn);
+    if (!noRemove && activeView !== '__tagged__' && activeView !== '__disappeared__') cover.appendChild(rmBtn);
     cover.appendChild(buildThumbTools(star.id, star.coverSrc, authorName, desc));
     appendLabelBubbles(cover, star.id);
 
@@ -5382,6 +5389,7 @@ render();
   let labelMode   = (() => { try { return localStorage.getItem('sp_label_mode') === 'ai' ? 'ai' : 'human'; } catch (_) { return 'human'; } })();
   let aiVideos    = null;          // { videoId: [[tag, score], ...] } from /api/autotag/ai
   let aiLoading   = false;
+  let activeAiTag = '__all__';     // AI view selection: a tag key, or '__all__'
   const aiDone    = new Set();     // "tag|id" decided in this session (hidden at once)
 
   function loadAiVideos(force) {
@@ -5418,6 +5426,131 @@ render();
     return wrap;
   }
 
+  // ── AI view of the Stars page: browse every video the AI tagger labelled ──
+  function aiBrowseData() {
+    const byTag = new Map();
+    const items = [];
+    Object.entries(aiVideos || {}).forEach(([id, list]) => {
+      const tags = list.filter(([tag]) => !aiDone.has(tag + '|' + id) && !inQuickGroup(id, groupDisplayName(tag)));
+      if (!tags.length) return;
+      tags.forEach(([tag]) => byTag.set(tag, (byTag.get(tag) || 0) + 1));
+      items.push({ id, tags });
+    });
+    return { byTag, items };
+  }
+
+  function aiSelectedList(data) {
+    const sel = activeAiTag;
+    const rows = [];
+    data.items.forEach(it => {
+      const hit = sel === '__all__' ? it.tags : it.tags.filter(([t]) => t === sel);
+      if (!hit.length) return;
+      const best = Math.max(...hit.map(t => t[1]));
+      const star = stars[it.id] ? { ...stars[it.id], id: it.id }
+        : { id: it.id, coverSrc: coverSrcFor(it.id), authorName: '', desc: '', lvlOnly: true };
+      rows.push({ star, best });
+    });
+    rows.sort((a, b) => b.best - a.best);
+    return sortVideos(rows.map(r => r.star), 'stars');
+  }
+
+  function aiViewAfterDecision(id, tag) {
+    const grid = document.getElementById('stars-grid');
+    const card = grid && [...grid.querySelectorAll('.stars-grid-card')].find(c => c.dataset.vid === id);
+    if (card && (activeAiTag === tag || !card.querySelector('.sp-bubble.ai'))) card.remove();
+    const data = aiBrowseData();
+    document.querySelectorAll('[data-ai-count]').forEach(el => {
+      const k = el.dataset.aiCount;
+      el.textContent = k === '__all__' ? data.items.length : (data.byTag.get(k) || 0);
+    });
+    const n = aiSelectedList(data).length;
+    document.querySelectorAll('#stars-view .stars-main-count').forEach(el => { el.textContent = n + ' video' + (n !== 1 ? 's' : ''); });
+  }
+
+  function renderAiStarsView(keep) {
+    if (!aiVideos) loadAiVideos();
+    const data = aiBrowseData();
+    if (activeAiTag !== '__all__' && !data.byTag.has(activeAiTag)) activeAiTag = '__all__';
+    const tagKeys = [...data.byTag.keys()].sort((a, b) => data.byTag.get(b) - data.byTag.get(a));
+
+    const sidebar = document.createElement('div');
+    sidebar.id = 'stars-sidebar';
+    sidebar.appendChild(buildLabelToggle());
+    const mk = (key, label, count) => {
+      const item = document.createElement('div');
+      item.className = 'stars-group-item' + (activeAiTag === key ? ' active' : '');
+      const nm = document.createElement('span'); nm.className = 'stars-group-name'; nm.textContent = label;
+      const ct = document.createElement('span'); ct.className = 'stars-group-count'; ct.textContent = count; ct.dataset.aiCount = key;
+      item.append(nm, ct);
+      item.addEventListener('click', () => { activeAiTag = key; renderStarsView(); });
+      return item;
+    };
+    sidebar.appendChild(mk('__all__', 'All AI-tagged', data.items.length));
+    const hr = document.createElement('hr'); hr.className = 'stars-sidebar-divider'; sidebar.appendChild(hr);
+    tagKeys.forEach(t => sidebar.appendChild(mk(t, groupDisplayName(t), data.byTag.get(t))));
+    const note = document.createElement('div');
+    note.className = 'sp-ai-note';
+    note.textContent = 'AI guesses, not your tags. ✓ on a bubble adds the video to your group; ✕ says it is wrong.';
+    sidebar.appendChild(note);
+    starsViewEl.appendChild(sidebar);
+
+    const list = aiSelectedList(data);
+    const label = activeAiTag === '__all__' ? 'All AI-tagged' : groupDisplayName(activeAiTag);
+    const countText = list.length + ' video' + (list.length !== 1 ? 's' : '');
+    const titleHtml = `<span class="stars-main-title">AI · ${label.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))}</span><span class="stars-main-count">${countText}</span>`;
+
+    const mainArea = document.createElement('div');
+    mainArea.id = 'stars-main';
+    const mainHeader = document.createElement('div');
+    mainHeader.id = 'stars-main-header';
+    mainHeader.innerHTML = titleHtml;
+    mainArea.appendChild(mainHeader);
+
+    // Phone header: title, a tag picker in place of the sidebar, then the usual controls
+    const mobileHdr = document.createElement('div');
+    mobileHdr.id = 'stars-mobile-header';
+    const mobileTopRow = document.createElement('div');
+    mobileHdr.appendChild(mobileTopRow);
+    const mobileTitle = document.createElement('div');
+    mobileTitle.id = 'stars-mobile-title';
+    mobileTitle.innerHTML = titleHtml;
+    mobileTopRow.appendChild(mobileTitle);
+    const pick = document.createElement('select');
+    pick.className = 'sp-ai-pick';
+    [['__all__', 'All AI-tagged', data.items.length], ...tagKeys.map(t => [t, groupDisplayName(t), data.byTag.get(t)])].forEach(([k, l, c]) => {
+      const o = document.createElement('option'); o.value = k; o.textContent = l + ' (' + c + ')'; o.selected = k === activeAiTag; pick.appendChild(o);
+    });
+    pick.addEventListener('change', () => { activeAiTag = pick.value; renderStarsView(); });
+    mobileTopRow.appendChild(pick);
+    mainArea.insertBefore(mobileHdr, mainHeader);
+
+    const grid = document.createElement('div');
+    grid.id = 'stars-grid';
+    grid.classList.add('preview-grid');
+    setStarsContext(list);
+    if (!aiVideos) {
+      const e = document.createElement('div'); e.id = 'stars-empty'; e.textContent = 'Loading AI tags…'; grid.appendChild(e);
+    } else if (!list.length) {
+      const e = document.createElement('div'); e.id = 'stars-empty';
+      e.innerHTML = tagKeys.length ? 'Nothing left to review for this tag.' : 'No AI tags yet.<br>Run the AI tagger from the autotagTT page (Run…).';
+      grid.appendChild(e);
+    } else {
+      fillGrid(grid, list, star => {
+        const info = getVideoInfo(star.id);
+        const card = buildStarsGridCard(star, info.authorName || star.authorName || '', info.desc || star.desc || '', null, true);
+        card.dataset.vid = star.id;
+        return card;
+      });
+    }
+    mainHeader.appendChild(buildGridControls('stars', grid, starsViewEl));
+    mobileTopRow.appendChild(buildGridControls('stars', grid, starsViewEl));
+    mobileTopRow.appendChild(buildLabelToggle());
+    mainArea.appendChild(grid);
+    starsViewEl.appendChild(mainArea);
+    if (keep && grid._fillTo) { grid._fillTo(keep.loaded); grid.scrollTop = keep.scroll; }
+    observeGridPreviews(grid);
+  }
+
   function groupDisplayName(tag) {
     const g = groups.find(x => String(x.name).trim().toLowerCase() === tag);
     return g ? g.name : tag;
@@ -5445,6 +5578,7 @@ render();
         if (!inQuickGroup(id, name)) toggleQuickGroup(id, name);   // re-renders the stars view
       }
       if (bubble.isConnected) bubble.remove();
+      if (labelMode === 'ai' && starsTabActive) aiViewAfterDecision(id, tag);
     } catch (_) {
       bubble._busy = false;
       bubble.classList.remove('busy');
@@ -6020,6 +6154,8 @@ render();
       [data-cap="1"] .sp-bubble:nth-child(n+2), [data-cap="2"] .sp-bubble:nth-child(n+3),
       [data-cap="3"] .sp-bubble:nth-child(n+4), [data-cap="4"] .sp-bubble:nth-child(n+5) { display: none; }
       .sp-label-toggle { margin: 8px 10px 4px; align-self: flex-start; }
+      .sp-ai-note { margin: 12px 10px; font-size: 11px; line-height: 1.5; color: #777; }
+      .sp-ai-pick { background: #1e1e1e; border: 1px solid #444; border-radius: 12px; color: #ddd; font-size: 12px; padding: 2px 8px; height: 24px; max-width: 160px; }
       .at-popup { position: absolute; top: 52px; right: 12px; z-index: 20; width: min(340px, calc(100% - 24px)); max-height: 70%; overflow: auto; background: #1e1e1e; border: 1px solid #555; border-radius: 8px; padding: 10px; box-shadow: 0 4px 20px rgba(0,0,0,.7); }
       .at-run-status { font-size: 12px; color: #bbb; margin: 6px 0 10px; min-height: 16px; }
       .at-run-results { margin: 10px 0; font-size: 13px; }
