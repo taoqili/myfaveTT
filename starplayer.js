@@ -2661,7 +2661,7 @@
       _tt = Date.now();
       _swipeDir = null; _swiping = false; _pull = null; _under = null;
       const t = e.target;
-      if (t.closest && t.closest('input, .grid-controls, select, textarea, .sp-seek')) _ctx = 'none';
+      if (t.closest && t.closest('input, .grid-controls, select, textarea, .sp-seek, .sp-tag-btn, .sp-sheet, .sp-sheet-back, .sp-radial')) _ctx = 'none';
       else if (authorViewOpen() && authorViewEl.contains(t)) _ctx = 'author';
       else if (playerViewEl && playerViewEl.style.display !== 'none' && playerViewEl.contains(t)) _ctx = playerReturnTab ? 'pr' : 'feed';
       else _ctx = 'tabs';
@@ -3603,6 +3603,218 @@
   }
 
   // ── Mobile scroll-snap player feed ─────────────────────────────────────────
+  // ═══════════════════════════════════════════════════════════════════════════
+  // PHONE TAGGING: tag button -> bottom sheet (tap) / radial fan of top tags (press and hold)
+  // Works on whatever groups exist; nothing here knows or cares what the tags are called.
+  // ═══════════════════════════════════════════════════════════════════════════
+  const TAG_RECENT_KEY = 'sp_tag_recent';
+  const isQuickGroupName = n => n === 'liked' || n === 'disliked';   // these have their own buttons
+  const tagRecent = () => { try { return JSON.parse(localStorage.getItem(TAG_RECENT_KEY) || '{}') || {}; } catch (_) { return {}; } };
+
+  // Tags the user can pick: recently used first, then biggest first
+  function tagsOrdered() {
+    const rec = tagRecent();
+    return groups.filter(g => !isQuickGroupName(g.name))
+      .sort((a, b) => ((rec[b.id] || 0) - (rec[a.id] || 0)) || (b.videoIds.length - a.videoIds.length));
+  }
+  function videoTagged(videoId) { return groups.some(g => !isQuickGroupName(g.name) && g.videoIds.includes(videoId)); }
+
+  // Flip a tag on a video; returns true when the video now has it
+  function toggleTagFor(videoId, groupId) {
+    const g = groups.find(x => x.id === groupId);
+    if (!g) return false;
+    const i = g.videoIds.indexOf(videoId);
+    if (i === -1) {
+      g.videoIds.push(videoId);
+      const rec = tagRecent(); rec[g.id] = Date.now();
+      try { localStorage.setItem(TAG_RECENT_KEY, JSON.stringify(rec)); } catch (_) {}
+    } else g.videoIds.splice(i, 1);
+    saveGroups();
+    return g.videoIds.includes(videoId);
+  }
+
+  function spToast(msg, undo) {
+    document.getElementById('sp-toast')?.remove();
+    const t = document.createElement('div');
+    t.id = 'sp-toast';
+    const span = document.createElement('span');
+    span.textContent = msg;
+    t.appendChild(span);
+    if (undo) {
+      const b = document.createElement('button');
+      b.textContent = 'Undo';
+      b.addEventListener('click', () => { undo(); t.remove(); });
+      t.appendChild(b);
+    }
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), 2600);
+  }
+
+  // Builds the tag button plus its sheet and radial. host = the player view; getVideoId() = the video on screen.
+  function buildTagControls(host, getVideoId) {
+    const btn = document.createElement('button');
+    btn.className = 'player-ctrl-btn player-tag-btn sp-tag-btn';
+    btn.title = 'Tag (hold for quick tags)';
+    btn.innerHTML = '<svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor"><path d="M21.41 11.58l-9-9C12.05 2.22 11.55 2 11 2H4c-1.1 0-2 .9-2 2v7c0 .55.22 1.05.59 1.42l9 9c.36.36.86.58 1.41.58s1.05-.22 1.41-.59l7-7c.37-.36.59-.86.59-1.41s-.23-1.06-.59-1.42zM5.5 7C4.67 7 4 6.33 4 5.5S4.67 4 5.5 4 7 4.67 7 5.5 6.33 7 5.5 7z"/></svg>';
+
+    const apply = (g) => {
+      const vid = getVideoId();
+      if (!vid) return;
+      const now = toggleTagFor(vid, g.id);
+      spToast((now ? 'Tagged ' : 'Removed ') + g.name, () => { toggleTagFor(vid, g.id); refresh(); });
+      refresh();
+    };
+
+    // ── bottom sheet ──
+    let sheet = null, back = null, query = '';
+    function renderChips() {
+      if (!sheet) return;
+      const vid = getVideoId();
+      const list = sheet.querySelector('.sp-sheet-chips');
+      list.innerHTML = '';
+      const q = query.trim().toLowerCase();
+      const all = tagsOrdered();
+      all.filter(g => !q || g.name.toLowerCase().includes(q)).forEach(g => {
+        const on = g.videoIds.includes(vid);
+        const c = document.createElement('button');
+        c.className = 'sp-chip' + (on ? ' on' : '');
+        c.textContent = (on ? '✓ ' : '') + g.name;
+        c.addEventListener('click', () => { apply(g); });
+        list.appendChild(c);
+      });
+      if (q && !all.some(g => g.name.toLowerCase() === q)) {
+        const c = document.createElement('button');
+        c.className = 'sp-chip new';
+        c.textContent = '+ Create "' + query.trim() + '"';
+        c.addEventListener('click', () => {
+          const g = { id: uid(), name: query.trim(), videoIds: [] };
+          groups.push(g);
+          apply(g);
+          query = '';
+          if (sheet) sheet.querySelector('.sp-sheet-search').value = '';
+          renderChips();
+        });
+        list.appendChild(c);
+      }
+      if (!list.children.length) {
+        const e = document.createElement('div');
+        e.className = 'sp-sheet-empty';
+        e.textContent = 'No tags yet. Type a name to create one.';
+        list.appendChild(e);
+      }
+    }
+    function closeSheet() {
+      if (back) back.remove();
+      if (sheet) sheet.remove();
+      sheet = back = null;
+    }
+    function openSheet() {
+      if (sheet) return;
+      query = '';
+      back = document.createElement('div');
+      back.className = 'sp-sheet-back';
+      back.addEventListener('click', closeSheet);
+      sheet = document.createElement('div');
+      sheet.className = 'sp-sheet';
+      sheet.innerHTML = '<div class="sp-sheet-grab"><span></span></div>' +
+        '<input class="sp-sheet-search" type="text" placeholder="Search or create a tag" autocomplete="off" autocapitalize="off">' +
+        '<div class="sp-sheet-chips"></div>';
+      sheet.querySelector('.sp-sheet-search').addEventListener('input', e => { query = e.target.value; renderChips(); });
+      // drag the handle down to dismiss
+      const grab = sheet.querySelector('.sp-sheet-grab');
+      let y0 = null;
+      grab.addEventListener('pointerdown', e => { y0 = e.clientY; try { grab.setPointerCapture(e.pointerId); } catch (_) {} });
+      grab.addEventListener('pointermove', e => { if (y0 != null) sheet.style.transform = `translateY(${Math.max(0, e.clientY - y0)}px)`; });
+      const end = e => {
+        if (y0 == null) return;
+        const dy = e.clientY - y0; y0 = null;
+        if (dy > 70) closeSheet(); else sheet.style.transform = '';
+      };
+      grab.addEventListener('pointerup', end);
+      grab.addEventListener('pointercancel', end);
+      host.appendChild(back);
+      host.appendChild(sheet);
+      renderChips();
+    }
+
+    // ── radial fan (press and hold, slide onto a tag, let go) ──
+    let radial = null, radialItems = [], hover = -1;
+    function openRadial() {
+      const all = tagsOrdered().slice(0, 6);
+      const hr = host.getBoundingClientRect();
+      const br = btn.getBoundingClientRect();
+      const cx0 = br.left + br.width / 2 - hr.left, cy0 = br.top + br.height / 2 - hr.top;
+      radial = document.createElement('div');
+      radial.className = 'sp-radial';
+      const vid = getVideoId();
+      const items = all.map(g => ({ g })).concat([{ more: true }]);
+      const n = items.length;
+      // The button sits low on the screen, so the tags fan upward in a curve: the first (most recent) is nearest the thumb
+      radialItems = items.map((it, i) => {
+        const t = n === 1 ? 0 : i / (n - 1);
+        const el = document.createElement('div');
+        el.className = 'sp-radial-item' + (it.more ? ' more' : '') + (it.g && it.g.videoIds.includes(vid) ? ' on' : '');
+        el.textContent = it.more ? '⋯  All tags' : ((it.g.videoIds.includes(vid) ? '✓ ' : '') + it.g.name);
+        el.style.left = Math.min(hr.width - 8, cx0 + 26 - 96 * Math.cos(t * Math.PI / 2)) + 'px';
+        el.style.top = (cy0 - 34 - 44 * i) + 'px';
+        radial.appendChild(el);
+        return Object.assign(it, { el });
+      });
+      host.appendChild(radial);
+      hover = -1;
+      try { navigator.vibrate && navigator.vibrate(12); } catch (_) {}
+    }
+    function hoverRadial(x, y) {
+      let h = -1;
+      radialItems.forEach((it, i) => {
+        const r = it.el.getBoundingClientRect();
+        if (x >= r.left - 6 && x <= r.right + 6 && y >= r.top - 8 && y <= r.bottom + 8) h = i;
+      });
+      if (h !== hover) {
+        hover = h;
+        radialItems.forEach((it, i) => it.el.classList.toggle('hot', i === h));
+      }
+    }
+    function closeRadial() {
+      if (radial) radial.remove();
+      radial = null; radialItems = []; hover = -1;
+    }
+
+    let lp = null, held = false, p0 = null;
+    btn.addEventListener('pointerdown', e => {
+      e.stopPropagation();
+      held = false; p0 = { x: e.clientX, y: e.clientY };
+      try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+      clearTimeout(lp);
+      lp = setTimeout(() => { held = true; openRadial(); }, 420);
+    });
+    btn.addEventListener('pointermove', e => {
+      if (held) hoverRadial(e.clientX, e.clientY);
+      else if (p0 && Math.hypot(e.clientX - p0.x, e.clientY - p0.y) > 12) { clearTimeout(lp); p0 = null; }
+    });
+    btn.addEventListener('pointerup', e => {
+      clearTimeout(lp);
+      if (!p0 && !held) return;     // the finger wandered off before the hold: nothing to do
+      p0 = null;
+      if (held) {
+        held = false;
+        const it = radialItems[hover];
+        closeRadial();
+        if (it) { if (it.more) openSheet(); else apply(it.g); }
+      } else openSheet();
+    });
+    btn.addEventListener('pointercancel', () => { clearTimeout(lp); held = false; p0 = null; closeRadial(); });
+    btn.addEventListener('contextmenu', e => e.preventDefault());
+    btn.addEventListener('click', e => e.stopPropagation());
+
+    function refresh() {
+      const vid = getVideoId();
+      btn.classList.toggle('active', Boolean(vid) && videoTagged(vid));
+      renderChips();
+    }
+    return { btn, refresh, close: closeSheet };
+  }
+
   function renderMobileScrollFeed(overlay) {
     const counter = overlay.querySelector('#player-counter');
     const total   = playerVideoList.length;
@@ -3696,15 +3908,8 @@
       });
     });
 
-    const groupBtn = document.createElement('button');
-    groupBtn.className = 'player-ctrl-btn player-group-btn';
-    groupBtn.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>';
-    groupBtn.title = 'Add to group';
-    groupBtn.addEventListener('click', e => {
-      e.stopPropagation();
-      if (!currentItem) return;
-      showGroupPicker(groupBtn, currentItem.id);
-    });
+    const tagUI = buildTagControls(overlay, () => currentItem && currentItem.id);
+    const groupBtn = tagUI.btn;
 
     const muteBtn = document.createElement('button');
     muteBtn.className = 'player-ctrl-btn player-mute-btn';
@@ -3811,6 +4016,7 @@
 
       lvlBtn.textContent = levels[item.id] != null ? String(levels[item.id]) : 'lvl';
       lvlBtn.classList.toggle('active', levels[item.id] != null);
+      tagUI.refresh();
 
       const info    = getVideoInfo(item.id);
       const name    = info.authorName || item.authorName || '';
@@ -7015,6 +7221,48 @@ render();
         background: #3a1010; color: #fff; border: 1px solid #a33; border-radius: 10px; padding: 10px 12px; font-size: 12px; }
       #sp-crash pre { margin: 6px 0; max-height: 40vh; overflow: auto; font: 10px/1.35 monospace; white-space: pre-wrap; color: #fcc; }
       #sp-crash button { background: #fff; color: #000; border: none; border-radius: 8px; padding: 6px 14px; font-weight: 700; }
+        /* ── tagging: button, sheet, radial, toast ── */
+        #player-view #player-overlay-controls .player-tag-btn { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; touch-action: none; }
+        #player-view #player-overlay-controls .player-tag-btn.active { color: #4fc3f7; }
+        .sp-sheet-back { position: absolute; inset: 0; z-index: 40; background: rgba(0,0,0,.25); }
+        .sp-sheet {
+          position: absolute; left: 0; right: 0; bottom: 0; z-index: 41; height: min(52%, 430px);
+          display: flex; flex-direction: column; background: rgba(24,24,24,.96);
+          -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+          border-radius: 16px 16px 0 0; box-shadow: 0 -6px 24px rgba(0,0,0,.5);
+          animation: sp-sheet-up .18s ease-out;
+        }
+        @keyframes sp-sheet-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
+        .sp-sheet-grab { padding: 10px 0 6px; display: flex; justify-content: center; touch-action: none; }
+        .sp-sheet-grab span { width: 38px; height: 5px; border-radius: 3px; background: rgba(255,255,255,.3); }
+        .sp-sheet-search {
+          margin: 2px 14px 10px; padding: 9px 12px; border-radius: 10px; border: none; outline: none;
+          background: rgba(255,255,255,.1); color: #fff; font-size: 16px;
+        }
+        .sp-sheet-chips { flex: 1; overflow-y: auto; padding: 0 14px 14px; display: flex; flex-wrap: wrap; gap: 8px; align-content: flex-start; -webkit-overflow-scrolling: touch; }
+        .sp-chip { background: rgba(255,255,255,.12); color: #fff; border: none; border-radius: 18px; padding: 8px 14px; font-size: 14px; }
+        .sp-chip.on { background: #fff; color: #000; font-weight: 700; }
+        .sp-chip.new { background: none; border: 1px dashed rgba(255,255,255,.5); }
+        .sp-sheet-empty { color: rgba(255,255,255,.6); font-size: 14px; padding: 8px 2px; }
+        .sp-radial { position: absolute; inset: 0; z-index: 45; background: rgba(0,0,0,.45); pointer-events: none; }
+        .sp-radial-item {
+          position: absolute; transform: translate(-100%, -50%); max-width: 62%;
+          padding: 8px 14px; border-radius: 18px; background: rgba(40,40,40,.95); color: #fff;
+          font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+          border: 1px solid rgba(255,255,255,.18); transition: transform .08s, background .08s;
+        }
+        .sp-radial-item.on { border-color: #fff; }
+        .sp-radial-item.more { color: rgba(255,255,255,.75); }
+        .sp-radial-item.hot { background: #fff; color: #000; transform: translate(-100%, -50%) scale(1.12); }
+        #sp-toast {
+          position: fixed; left: 50%; transform: translateX(-50%); z-index: 99998;
+          bottom: calc(var(--sp-nav-h, 77px) + 18px); display: flex; align-items: center; gap: 12px;
+          background: rgba(30,30,30,.96); color: #fff; padding: 9px 14px; border-radius: 20px; font-size: 14px;
+          max-width: 86vw;
+        }
+        #sp-toast span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #sp-toast button { background: none; border: none; color: #4fc3f7; font-weight: 700; font-size: 14px; }
+
       /* ═══ PHONE UI v2: edge-to-edge feed, white icon buttons, seek bar above the tab bar ═══ */
       .sp-seek { display: none; }
       @media (max-width: 768px) {
