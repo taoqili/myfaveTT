@@ -5633,7 +5633,7 @@ render();
     if (!r) return '';
     if (!r.workerOnline) return 'AI tagger worker is offline';
     if (r.state === 'queued') return 'Queued, starting shortly…';
-    if (r.state === 'running') return 'Running: ' + (r.phase || 'starting') + (r.detail ? ' (' + r.detail + ')' : '');
+    if (r.state === 'running') return 'Running: ' + (r.phase === 'frames' ? 'reading video frames' : (r.phase || 'starting')) + (r.detail ? ' (' + r.detail + ')' : '');
     if (r.phase === 'failed') return 'Last run failed' + (r.error ? ': ' + r.error : '');
     return 'Idle. Last run ' + fmtAgo(r.lastOk);
   }
@@ -5721,6 +5721,75 @@ render();
       notifBtn.disabled = false;
     });
     notif.append(notifText, notifBtn, notifMsg);
+    // ── Video frames (looks inside the videos). Off by default; a trial measures the benefit first. ──
+    const fr = document.createElement('div');
+    fr.className = 'at-frames';
+    const frHead = document.createElement('div');
+    frHead.className = 'at-picker-head'; frHead.textContent = 'Video frames';
+    const frNote = document.createElement('div');
+    frNote.className = 'at-note';
+    frNote.textContent = 'Reads about 5 frames from each video so tags that are not visible on the cover can work. Nothing is kept except the numbers; frames are deleted as each batch finishes.';
+    const frMode = document.createElement('select');
+    [['off', 'Off'], ['trial', 'Trial (a few thousand videos)'], ['full', 'Full scan (every video)']].forEach(([v, t]) => {
+      const o = document.createElement('option'); o.value = v; o.textContent = t; frMode.appendChild(o);
+    });
+    const frBudget = document.createElement('select');
+    [30, 60, 120, 240].forEach(m => { const o = document.createElement('option'); o.value = m; o.textContent = 'up to ' + m + ' min per run'; frBudget.appendChild(o); });
+    const frMouthLab = document.createElement('label');
+    const frMouth = document.createElement('input'); frMouth.type = 'checkbox';
+    frMouthLab.append(frMouth, document.createTextNode(' Also look at the lower face (finds small details such as braces)'));
+    const frInfo = document.createElement('div');
+    frInfo.className = 'at-note';
+    const frTrial = document.createElement('div');
+    frTrial.className = 'at-run-results';
+    const frMsg = document.createElement('span'); frMsg.className = 'at-note';
+    let frLoaded = false;
+    const frEstimate = () => {
+      const f = atRun && atRun.frames; const st = f && f.stats;
+      if (!st || !st.total) return 'No frames read yet. Run the trial first to measure the speed on your server.';
+      const left = Math.max(0, st.total - st.done);
+      const pct = Math.round(100 * st.done / st.total);
+      let t = st.done.toLocaleString() + ' of ' + st.total.toLocaleString() + ' videos done (' + pct + '%).';
+      if (st.rate > 0 && left) t += ' About ' + Math.max(1, Math.round(left / st.rate / 60)).toLocaleString() + ' min of reading left at ' + (st.rate * 60).toFixed(0) + ' videos/min.';
+      else if (!st.rate && left) t += ' Speed not measured yet.';
+      if (!left) t += ' All videos covered; the AI uses frames wherever they improve a tag.';
+      else t += ' The AI starts using frames once 95% are done.';
+      return t;
+    };
+    const frSave = async (confirmed) => {
+      const body = { mode: frMode.value, mouth: frMouth.checked, budget_min: parseInt(frBudget.value, 10) };
+      if (body.mode === 'full' && !confirmed) {
+        const ok = window.confirm('Full scan: reads frames from every video in the archive on your server.\n\n' + frEstimate() + '\n\nIt runs inside the normal runs (up to ' + body.budget_min + ' min each) and can be stopped by switching to Off. Start?');
+        if (!ok) { frMode.value = (atRun && atRun.frames ? atRun.frames.config.mode : 'off'); return; }
+      }
+      try {
+        const r = await fetch('/api/autotag/frames', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        frMsg.textContent = r.ok ? 'Saved. Takes effect on the next run.' : 'Could not save.';
+      } catch (_) { frMsg.textContent = 'Could not save.'; }
+    };
+    frMode.addEventListener('change', () => frSave(false));
+    frBudget.addEventListener('change', () => frSave(true));
+    frMouth.addEventListener('change', () => frSave(true));
+    fr.append(frHead, frNote, frMode, frBudget, frMouthLab, frInfo, frTrial, frMsg);
+    panel._renderFrames = () => {
+      const f = atRun && atRun.frames;
+      if (f && !frLoaded) { frMode.value = f.config.mode; frBudget.value = String(f.config.budget_min); frMouth.checked = f.config.mouth; frLoaded = true; }
+      frInfo.textContent = frEstimate();
+      frTrial.innerHTML = '';
+      const tr = f && f.trial;
+      if (tr && Object.keys(tr).length) {
+        const h = document.createElement('div'); h.className = 'at-note'; h.textContent = 'Trial: accuracy (average precision) with and without frames';
+        frTrial.appendChild(h);
+        Object.entries(tr).forEach(([tag, m]) => {
+          const row = document.createElement('div'); row.className = 'at-run-row';
+          const nm = document.createElement('span'); nm.textContent = groupDisplayName(tag);
+          const v = document.createElement('span'); v.className = 'at-note';
+          const gain = m.ap_frames - m.ap_cover;
+          v.textContent = m.ap_cover.toFixed(2) + ' → ' + m.ap_frames.toFixed(2) + (m.ap_mouth != null ? ' (+face ' + m.ap_mouth.toFixed(2) + ')' : '') + (gain > 0.05 ? '  ↑ helps' : gain < -0.02 ? '  no help' : '  similar');
+          row.append(nm, v); frTrial.appendChild(row);
+        });
+      }
+    };
     const close = document.createElement('button');
     close.className = 'at-mode'; close.textContent = 'Close';
     close.addEventListener('click', () => panel.remove());
@@ -5732,6 +5801,7 @@ render();
       notifBtn.style.display = nOn ? '' : 'none';
       run.disabled = !atRun || !atRun.workerOnline || atRun.state !== 'idle';
       if (atRun && !schedLoaded) { cb.checked = atRun.schedule.enabled; hour.value = String(atRun.schedule.hour); schedLoaded = true; }
+      panel._renderFrames();
       results.innerHTML = '';
       const res = atRun && atRun.result;
       if (res) Object.entries(res).forEach(([tag, m]) => {
@@ -5747,7 +5817,7 @@ render();
     const foot = document.createElement('div');
     foot.className = 'at-picker-foot';
     foot.append(run, close);
-    panel.append(h, status, foot, results, sched, notif);
+    panel.append(h, status, foot, results, sched, notif, fr);
     autotagViewEl.appendChild(panel);
     panel._render();
     atPollRun();
@@ -6160,6 +6230,8 @@ render();
       .at-run-status { font-size: 12px; color: #bbb; margin: 6px 0 10px; min-height: 16px; }
       .at-run-results { margin: 10px 0; font-size: 13px; }
       .at-run-row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; }
+      .at-frames { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid #333; margin-top: 10px; padding-top: 10px; font-size: 13px; }
+      .at-frames select { background: #1e1e1e; border: 1px solid #444; border-radius: 6px; color: #ddd; padding: 3px 6px; }
       .at-run-sched { display: flex; align-items: center; gap: 8px; font-size: 13px; border-top: 1px solid #333; padding-top: 10px; }
       .at-run-sched select { background: #1e1e1e; border: 1px solid #444; border-radius: 6px; color: #ddd; padding: 2px 4px; }
       #at-picker { position: absolute; top: 52px; right: 12px; z-index: 20; width: min(340px, calc(100% - 24px)); max-height: 70%; overflow: auto; background: #1e1e1e; border: 1px solid #555; border-radius: 8px; padding: 10px; box-shadow: 0 4px 20px rgba(0,0,0,.7); }

@@ -123,7 +123,7 @@ http.createServer((req, res) => {
     res.end(body);
     return;
   }
-  if (pathname === '/api/autotag/feedback' || pathname === '/api/autotag/tags' || pathname === '/api/autotag/run' || pathname === '/api/autotag/schedule' || pathname === '/api/autotag/notify-test') {
+  if (pathname === '/api/autotag/feedback' || pathname === '/api/autotag/tags' || pathname === '/api/autotag/run' || pathname === '/api/autotag/schedule' || pathname === '/api/autotag/notify-test' || pathname === '/api/autotag/frames') {
     if (req.method !== 'POST') { res.writeHead(405); res.end('Method not allowed'); return; }
     const sendJson = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
     const origin = req.headers['origin'];
@@ -145,6 +145,7 @@ http.createServer((req, res) => {
       try {
         r = which === 'run' ? dbStars.requestRun()
           : which === 'notify-test' ? dbStars.requestNotifyTest()
+          : which === 'frames' ? dbStars.saveFramesConfig(d)
           : which === 'schedule' ? dbStars.saveSchedule(d)
           : isTags
           ? dbStars.saveTagsConfig(d.enabled)

@@ -221,8 +221,31 @@ const STATUS_FILE  = path.join(AT_DIR, 'status.json');
 const SCHEDULE_FILE = path.join(AT_DIR, 'schedule.json');
 const HEARTBEAT_FILE = path.join(AT_DIR, 'heartbeat.json');
 const NOTIFY_TEST_FILE = path.join(AT_DIR, 'notify_test.json');
+const FRAMES_FILE = path.join(AT_DIR, 'frames.json');
 const WORKER_ALIVE_S = 45;
 const MIN_REQUEST_GAP_S = 30;
+
+function framesConfig() {
+  const c = readJson(FRAMES_FILE) || {};
+  return {
+    mode: ['off', 'trial', 'full'].includes(c.mode) ? c.mode : 'off',
+    mouth: c.mouth === true,
+    budget_min: Number.isInteger(c.budget_min) && c.budget_min >= 10 && c.budget_min <= 600 ? c.budget_min : 120,
+  };
+}
+
+function framesStatus(st) {
+  const f = st && typeof st.frames === 'object' && st.frames ? st.frames : {};
+  return { config: framesConfig(), stats: f.stats || null, trial: f.trial || null };
+}
+
+function saveFramesConfig(d) {
+  if (!d || !['off', 'trial', 'full'].includes(d.mode) || typeof d.mouth !== 'boolean') return { code: 400, error: 'bad settings' };
+  const b = d.budget_min === undefined ? 120 : d.budget_min;
+  if (!Number.isInteger(b) || b < 10 || b > 600) return { code: 400, error: 'bad budget' };
+  try { writeOwnerOnly(FRAMES_FILE, { mode: d.mode, mouth: d.mouth, budget_min: b }); } catch (_) { return { code: 500, error: 'could not save' }; }
+  return { code: 200, ok: true };
+}
 
 function runStatus() {
   const st = readJson(STATUS_FILE) || {};
@@ -236,6 +259,8 @@ function runStatus() {
     phase: st.phase || null, detail: st.detail || '', error: st.error || null,
     reason: st.reason || null, started: st.started || null, finished: st.finished || null, lastOk: st.last_ok || null,
     result: st.result || null,
+    frames: framesStatus(st),
+    runSummary: st.run_summary && typeof st.run_summary === 'object' ? st.run_summary : null,
     notifications: st.notifications === true,
     notifyTest: st.notify_test && typeof st.notify_test === 'object' ? { ok: st.notify_test.ok === true, ts: st.notify_test.ts || null, id: st.notify_test.id || null } : null,
     schedule: { enabled: sc.enabled === true, hour: Number.isInteger(sc.hour) && sc.hour >= 0 && sc.hour <= 23 ? sc.hour : 3 },
@@ -270,4 +295,4 @@ function saveSchedule(d) {
   return { code: 200, ok: true };
 }
 
-module.exports = { load, save, loadSessions, saveSessions, loadAutotag, recordFeedback, loadAiTags, loadTagsConfig, saveTagsConfig, loadWatch, mergeWatch, runStatus, requestRun, saveSchedule, requestNotifyTest };
+module.exports = { load, save, loadSessions, saveSessions, loadAutotag, recordFeedback, loadAiTags, loadTagsConfig, saveTagsConfig, loadWatch, mergeWatch, runStatus, requestRun, saveSchedule, requestNotifyTest, saveFramesConfig };
