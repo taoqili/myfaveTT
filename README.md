@@ -1,8 +1,14 @@
-# Starplayer
+<p align="center">
+  <img src="assets/kashibox-icon.svg" alt="kashibox logo" width="120">
+</p>
+
+<h1 align="center">kashibox</h1>
 
 A self-hosted player and organizer for a [myfaveTT](https://github.com/taoqili/myfaveTT) archive. Point it at the folder the extension builds and you get a fast, phone-friendly way to **browse, star, tag and watch** tens of thousands of saved videos, all served from your own machine.
 
-Starplayer sits on top of the stock archive viewer. It doesn't replace it: the original `Archive.html` and its Likes, Favorites and Following pages keep working, and Starplayer adds its own pages, tools and a full mobile experience.
+kashibox sits on top of the stock archive viewer. It doesn't replace it: the original `Archive.html` and its Likes, Favorites and Following pages keep working, and kashibox adds its own pages, tools and a full mobile experience.
+
+> The Docker image, the injected script and the compose service are still called `starplayer`.
 
 > Your archive and everything you do with it stay on your server. There are no accounts, no analytics and no cloud calls.
 
@@ -50,7 +56,7 @@ Starplayer sits on top of the stock archive viewer. It doesn't replace it: the o
 
 - `server.js` is a small dependency-free Node server. It serves your archive folder, injects `starplayer.js` into the page, and exposes a few JSON endpoints.
 - `starplayer.js` is a single self-contained browser script. It reads the archive's own database files directly, so it doesn't depend on the viewer's internals.
-- Everything Starplayer adds lives in `data/.appdata/` inside your archive, next to the extension's own files, so it is easy to back up or remove.
+- Everything kashibox adds lives in `data/.appdata/` inside your archive, next to the extension's own files, so it is easy to back up or remove.
 
 | File in `data/.appdata/` | What it holds |
 | --- | --- |
@@ -101,18 +107,18 @@ The image is rebuilt on every push to `master` and published as `:latest`; the d
 
 `starplayer.js` is baked into the image and copied into the archive on every container start, so updating the image updates the UI.
 
-> **Note:** the viewer's own `app.js` is served from your archive folder and isn't part of this image. It is only needed from the extension's output; Starplayer doesn't modify it.
+> **Note:** the viewer's own `app.js` is served from your archive folder and isn't part of this image. It is only needed from the extension's output; kashibox doesn't modify it.
 
 ## Companion projects
 
 - **ttpull**: a headless downloader that keeps the archive topped up on a schedule.
 - **autotagTT**: a local, GPU-friendly service that suggests tags. Suggestions only; it never changes your groups by itself.
 
-Both are optional. Starplayer works without them.
+Both are optional. kashibox works without them.
 
 ## Privacy
 
-Starplayer's own code only talks to your server (and to ttpull, if you set `TTPULL_URL`). It never uploads videos, covers or tag names anywhere, and the optional companions are designed the same way: models run locally.
+kashibox's own code only talks to your server (and to ttpull, if you set `TTPULL_URL`). It never uploads videos, covers or tag names anywhere, and the optional companions are designed the same way: models run locally.
 
 ## Development
 
