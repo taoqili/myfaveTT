@@ -57,10 +57,10 @@ const ICONS = {
   '/kashibox-logo.svg': ['kashibox-logo.svg', 'image/svg+xml'],
 };
 
-// kashibox's own page (shell.html), used instead of the viewer's Archive.html: always at /shell, and at / when
-// KASHIBOX_SHELL=on or when the archive has no Archive.html at all
+// kashibox's own page (shell.html) is the default page now. The viewer's Archive.html (if the archive still has one)
+// stays reachable at /Archive.html, and KASHIBOX_LEGACY=on brings it back at / as well.
 const SHELL_FILE = path.join(__dirname, 'shell.html');
-const shellIsDefault = () => process.env.KASHIBOX_SHELL === 'on' || !fs.existsSync(path.join(ARCHIVE_DIR, 'Archive.html'));
+const shellIsDefault = () => process.env.KASHIBOX_LEGACY !== 'on';
 
 http.createServer((req, res) => {
   const pathname = url.parse(req.url).pathname;
@@ -263,7 +263,7 @@ http.createServer((req, res) => {
 
   const isRoot   = pathname === '/' || pathname === '/Archive.html';
 
-  if (pathname === '/shell' || (pathname === '/' && shellIsDefault())) {
+  if (pathname === '/shell' || pathname === '/index.html' || (pathname === '/' && shellIsDefault())) {
     fs.readFile(SHELL_FILE, (err, html) => {
       if (err) { res.writeHead(500); res.end('shell.html missing'); return; }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
