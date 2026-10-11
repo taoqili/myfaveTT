@@ -3328,6 +3328,8 @@
     return buildVideoList();
   }
 
+  let homeFeedPool = [];   // every video the Home feed can serve; re-ranked to keep it endless
+
   async function openPlayer() {
     if (!isMobilePlayer()) { launchPlayerWindow(); return; }
     if (starsTabActive) showMainContent();
@@ -3345,6 +3347,7 @@
       playerStartId = null;
     }
     playerColumnOffsets = [0];
+    homeFeedPool = playerVideoList.slice();   // the Home feed refills from this when it runs out
     renderMobilePlayerContent();
   }
 
@@ -3864,9 +3867,12 @@
     const MOBILE_CAP = 60;
     // For long lists (tens of thousands) render a window around the starting video, not the first 60
     const globalStart = Math.max(0, Math.min(playerColumnOffsets[0] || 0, total - 1));
-    const winStart = total > MOBILE_CAP ? Math.max(0, Math.min(globalStart - 10, total - MOBILE_CAP)) : 0;
+    let winStart = total > MOBILE_CAP ? Math.max(0, Math.min(globalStart - 10, total - MOBILE_CAP)) : 0;
     playerWinStart = winStart;
-    const renderList = total > MOBILE_CAP ? playerVideoList.slice(winStart, winStart + MOBILE_CAP) : playerVideoList;
+    const renderList = (total > MOBILE_CAP ? playerVideoList.slice(winStart, winStart + MOBILE_CAP) : playerVideoList).slice();
+    // The Home feed never ends: it keeps adding slides (and re-ranks the whole list when it is used up)
+    const endless = activeMobileTab === 'home' && !playerReturnTab && homeFeedPool.length > 0;
+    let io = null;
     if (counter && total > MOBILE_CAP) {
       counter.title = `Showing ${renderList.length} of ${total}`;
     }
@@ -4119,7 +4125,10 @@
       vid._userPaused = false;
       vid.parentElement?.classList.remove('sp-paused');
       startPlayback(vid);
-      if (counter) counter.textContent = `${winStart + idx + 1} / ${total}`;
+      feed.dataset.pos = winStart + idx;
+      feed.dataset.total = playerVideoList.length;
+      if (counter) counter.textContent = endless ? String(winStart + idx + 1) : `${winStart + idx + 1} / ${playerVideoList.length}`;
+      if (renderList.length - idx <= 10) appendMore();
       // a little head start for the next video
       const next = videoEls[idx + 1];
       if (next && next.preload !== 'auto') next.preload = 'auto';
@@ -4142,7 +4151,7 @@
       }
     }
 
-    renderList.forEach((item, idx) => {
+    function makeSlide(item, idx) {
       const slide = document.createElement('div');
       slide.className = 'player-slide';
       slide.dataset.idx = idx;
@@ -4190,7 +4199,50 @@
       slide.appendChild(cover);
       feed.appendChild(slide);
       videoEls.push(video);
-    });
+      if (io) { slide.style.height = feed.clientHeight + 'px'; io.observe(slide); }   // added after the feed is live
+    }
+    renderList.forEach(makeSlide);
+
+    // More slides as the end gets near: from the list, then (Home feed) a fresh ranking of everything
+    let appending = false;
+    function appendMore() {
+      if (appending) return;
+      const g = winStart + renderList.length;
+      if (g >= playerVideoList.length) {
+        if (!endless) return;
+        appending = true;
+        orderHomeList(homeFeedPool.slice()).then(next => {
+          const recent = new Set(playerVideoList.slice(-300).map(v => v.id));
+          const fresh = next.filter(v => !recent.has(v.id));
+          playerVideoList.push(...(fresh.length ? fresh : next));
+          appending = false;
+          appendMore();
+        }).catch(() => { appending = false; });
+        return;
+      }
+      playerVideoList.slice(g, g + 20).forEach(it => { renderList.push(it); makeSlide(it, renderList.length - 1); });
+    }
+
+    // Drop slides far behind the one in view so a long session stays light on memory
+    function trimBehind() {
+      const cur = videoEls.indexOf(currentVid);
+      const n = cur - 25;
+      const h = feed.clientHeight;
+      if (n < 20 || !h) return;
+      const slides = [...feed.children].slice(0, n);
+      slides.forEach(sl => {
+        if (io) io.unobserve(sl);
+        const v = sl.querySelector('video');
+        if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
+        sl.remove();
+      });
+      videoEls.splice(0, n); coverEls.splice(0, n); renderList.splice(0, n);
+      winStart += n; playerWinStart = winStart;
+      feed.style.scrollSnapType = 'none';
+      feed.scrollTop = Math.max(0, feed.scrollTop - n * h);
+      [...feed.children].forEach((sl, i) => { sl.dataset.idx = i; });
+      requestAnimationFrame(() => { feed.style.scrollSnapType = ''; });
+    }
 
     const startIdx = globalStart - winStart;
 
@@ -4209,10 +4261,11 @@
 
         // IntersectionObserver: play the centered slide, pause everything else.
         // Set up AFTER scrollIntoView so slide 0 doesn't incorrectly fire first.
-        const io = new IntersectionObserver(entries => {
+        io = new IntersectionObserver(entries => {
           entries.forEach(entry => {
             const idx = parseInt(entry.target.dataset.idx);
             const vid = videoEls[idx];
+            if (!vid) return;
             if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
               activate(idx);
             } else {
@@ -4228,7 +4281,7 @@
 
         feed.addEventListener('scroll', () => {
           clearTimeout(settleTimer);
-          settleTimer = setTimeout(syncToView, 140);
+          settleTimer = setTimeout(() => { syncToView(); trimBehind(); }, 140);
         }, { passive: true });
       } else {
         requestAnimationFrame(setSlideHeights);
