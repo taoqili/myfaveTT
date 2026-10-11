@@ -2600,6 +2600,35 @@
     setupCrashWatch();
   }
 
+  // Hidden diagnostics (long-press the Home tab): is the page full screen, and how big is the notch inset?
+  function showDeviceInfo() {
+    document.getElementById('sp-devinfo')?.remove();
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;left:0;top:0;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+    document.body.appendChild(probe);
+    const cs = getComputedStyle(probe);
+    const ins = [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].join(' / ');
+    probe.remove();
+    const meta = n => (document.querySelector(`meta[name="${n}"]`) || {}).content || '(none)';
+    const rect = sel => { const e = document.querySelector(sel); if (!e) return 'n/a'; const r = e.getBoundingClientRect(); return `top ${Math.round(r.top)} h ${Math.round(r.height)}`; };
+    const vv = window.visualViewport;
+    const lines = [
+      'standalone: ' + (navigator.standalone === true) + ' | display-mode standalone: ' + (window.matchMedia && matchMedia('(display-mode: standalone)').matches),
+      'viewport: ' + meta('viewport'),
+      'status bar: ' + meta('apple-mobile-web-app-status-bar-style') + ' | capable: ' + meta('apple-mobile-web-app-capable'),
+      'safe inset t/r/b/l: ' + ins,
+      'inner: ' + innerWidth + 'x' + innerHeight + ' | screen: ' + screen.width + 'x' + screen.height + (vv ? ' | visual: ' + Math.round(vv.width) + 'x' + Math.round(vv.height) : ''),
+      'player-view: ' + rect('#player-view') + ' | nav: ' + rect('#sp-mobile-nav'),
+      'ua: ' + (navigator.userAgent.match(/OS [\d_]+|Version\/[\d.]+/g) || []).join(' ')
+    ];
+    const box = document.createElement('div');
+    box.id = 'sp-devinfo';
+    box.innerHTML = '<b>Device info</b><pre></pre><button>Close</button>';
+    box.querySelector('pre').textContent = lines.join('\n');
+    box.querySelector('button').addEventListener('click', () => box.remove());
+    document.body.appendChild(box);
+  }
+
   function createMobileNav() {
     if (document.getElementById('sp-mobile-nav')) return;
     const nav = document.createElement('div');
@@ -2616,7 +2645,13 @@
       btn.className = 'sp-nav-btn' + (id === activeMobileTab ? ' sp-active' : '');
       btn.dataset.tab = id;
       btn.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor">${svg}</svg><span>${label}</span>`;
-      btn.addEventListener('click', () => setMobileTab(id));
+      let held = false, holdTimer = null;
+      if (id === 'home') {
+        btn.addEventListener('pointerdown', () => { held = false; clearTimeout(holdTimer); holdTimer = setTimeout(() => { held = true; showDeviceInfo(); }, 700); });
+        ['pointerup', 'pointerleave', 'pointercancel'].forEach(t => btn.addEventListener(t, () => clearTimeout(holdTimer)));
+        btn.addEventListener('contextmenu', e => e.preventDefault());
+      }
+      btn.addEventListener('click', () => { if (held) { held = false; return; } setMobileTab(id); });
       nav.appendChild(btn);
     });
     document.body.appendChild(nav);
@@ -7658,6 +7693,10 @@ render();
         #star-panel-grid { grid-template-columns: repeat(2, 1fr); }
       }
 
+      #sp-devinfo { position: fixed; left: 8px; right: 8px; top: calc(env(safe-area-inset-top, 0px) + 40px); z-index: 99999;
+        background: rgba(20,20,20,.97); color: #fff; border: 1px solid #555; border-radius: 10px; padding: 10px 12px; font-size: 12px; }
+      #sp-devinfo pre { margin: 6px 0; font: 10px/1.45 monospace; white-space: pre-wrap; word-break: break-all; color: #cfe; }
+      #sp-devinfo button { background: #fff; color: #000; border: none; border-radius: 8px; padding: 6px 14px; font-weight: 700; }
       #sp-crash { position: fixed; left: 8px; right: 8px; top: calc(env(safe-area-inset-top, 0px) + 8px); z-index: 99999;
         background: #3a1010; color: #fff; border: 1px solid #a33; border-radius: 10px; padding: 10px 12px; font-size: 12px; }
       #sp-crash pre { margin: 6px 0; max-height: 40vh; overflow: auto; font: 10px/1.35 monospace; white-space: pre-wrap; color: #fcc; }
