@@ -1,1 +1,0 @@
-chrome.runtime.onInstalled.addListener((({reason:o})=>{"install"===o&&chrome.tabs.create({url:"https://ui.myfavett.com?route=on-install"})})),chrome.action.onClicked.addListener((()=>{chrome.tabs.create({url:"https://www.tiktok.com"})})),chrome.runtime.onUpdateAvailable.addListener((o=>{new BroadcastChannel("myfaveTT").postMessage("reload"),chrome.runtime.reload()}));

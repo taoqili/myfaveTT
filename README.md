@@ -4,70 +4,87 @@
 
 <h1 align="center">kashibox</h1>
 
-A self-hosted player and organizer for a [myfaveTT](https://github.com/taoqili/myfaveTT) archive. Point it at the folder the extension builds and you get a fast, phone-friendly way to **browse, star, tag and watch** tens of thousands of saved videos, all served from your own machine.
+A self-hosted player and organizer for a library of saved videos. Point it at your archive folder and you get a fast, phone-friendly way to **browse, star, tag and watch** tens of thousands of videos, all served from your own machine.
 
-kashibox sits on top of the stock archive viewer. It doesn't replace it: the original `Archive.html` and its Likes, Favorites and Following pages keep working, and kashibox adds its own pages, tools and a full mobile experience.
+kashibox is a complete app: it serves its own page, so there is nothing else to install. It reads the archive's database files and media straight from the folder.
 
-> The Docker image, the injected script and the compose service are still called `starplayer`.
+> The Docker image and the compose service are still called `starplayer`.
 
 > Your archive and everything you do with it stay on your server. There are no accounts, no analytics and no cloud calls.
 
 ## Features
 
+### Pages
+- **Stars** (the default page): star videos, put them into groups, give them levels, and filter by *All stars*, *All tagged*, *Untagged* or *Disappeared*.
+- **Likes** and **Favorites:** your downloaded collections, with *Current* (what is still listed), *Disappeared* (downloaded but no longer listed) and *All*, plus search.
+- **Following:** the accounts you follow, with avatar, name, follower count and how many of their videos you have. Show only the accounts with videos, or everyone. Click an account to open its videos.
+
 ### Organize
-- **Stars page** (the default view): star videos, put them into groups, give them levels, and filter by *All stars*, *All tagged*, *Untagged* or *Disappeared*.
 - **Groups as tags:** a video can be in any number of groups. The same groups drive filtering, the phone tagging UI and the feed ranking.
-- **Sorting and sizing:** Latest, Popular or Oldest, plus a thumbnail size slider, on every grid.
+- **Sorting and sizing:** Added, Latest, Popular or Oldest, plus a thumbnail size slider, on every grid.
 - **Hover and play-all previews:** mouse over a thumbnail to preview it, or play every visible thumbnail at once.
-- **Built for big archives:** grids are filled in chunks as you scroll, so a category with tens of thousands of videos stays responsive.
+- **Built for big archives:** grids are filled in chunks as you scroll, so a collection with tens of thousands of videos stays responsive.
 
 ### Browse by creator
-- **Username tabs:** click a creator's name anywhere to open all of their videos in a tab of their own. Double-click the tab to open their profile.
+- **Username tabs:** click a creator's name anywhere to open all of their videos in a tab of their own.
 - **Tab sessions:** open tabs are saved automatically as sessions you can restore, rename or delete later.
 - **Player window:** a pop-out player that doesn't disturb the tab you are on, with the same star, tag and level tools.
 
 ### On your phone
-- **Home feed:** a full-screen, edge-to-edge vertical feed that autoplays and loops, with a seek bar above the tab bar and plain white icon buttons.
-- **Ranked or shuffled:** the Home feed is ordered from your stars, tags and how you actually watch (see below), or you can switch to a plain shuffle.
+- **Home feed:** a full-screen, edge-to-edge, endless vertical feed that autoplays and loops, with a seek bar above the tab bar and plain white icon buttons. Hold a finger on a video to play it at 2×; double-tap to like.
+- **Ranked or shuffled:** the Home feed is ordered from your stars, tags and how you actually watch (see below), or you can switch to a plain shuffle. Leave and come back and it resumes on the video you were on.
 - **Gestures:** swipe left on a video to pull that creator's page over the screen, swipe right to push it back. A video opened from a grid is dismissed the same way.
 - **Tagging while you watch:** tap the tag button for a bottom sheet of your tags (with search and "create"), or press and hold for a radial fan of your most recent tags. Every change has an Undo.
-- **Tab bar:** Home, Stars, Recents, Favorites and Review.
+- **Tab bar:** Home, Stars, Recents, Library (Likes, Favorites and Following) and Review.
 
 ### Smarter feed
 - **Watch log:** the phone feed notes how long each video is watched and whether you skip it quickly. It is stored only in your archive folder.
-- **Ranker:** orders the Home feed from stars, levels, group membership and size, like counts and the watch log. It only ever sees ids and numbers, never what a tag is called.
+- **Ranker:** orders the Home feed from stars, levels, group membership and size, like counts and the watch log, and gives videos you have just seen a cooldown. It only ever sees ids and numbers, never what a tag is called.
 - **Review page:** suggestions from the optional **autotagTT** companion (local machine-learning tag suggestions) show up in a Review tab where you accept or reject them.
 
 ### Ops
-- **Live log tab:** a tail of the optional **ttpull** downloader's log, right in the viewer.
+- **Live log tab:** a tail of the optional **ttpull** downloader's log.
 - **Safe writes:** your data files are written atomically (temp file, then rename).
 
 ## How it works
 
 ```
- Browser ──►  server.js  ──►  Archive.html  (adds one <script> tag at serve time)
-                 │                 │
-                 │                 └─ data/.appdata/starplayer.js   (all the UI above)
+ Browser ──►  server.js ──►  /                 the page (shell.html)
+                 │           /starplayer.js     all the UI above, served from the image
                  │
                  ├─ /api/stars, /api/sessions, /api/watch, /api/autotag*   (JSON files in the archive)
                  ├─ /api/ttpull/logs                                       (proxy to ttpull, optional)
-                 └─ static files + HTTP range requests for the videos
+                 └─ the archive's videos and covers, with HTTP range requests and caching
 ```
 
-- `server.js` is a small dependency-free Node server. It serves your archive folder, injects `starplayer.js` into the page, and exposes a few JSON endpoints.
-- `starplayer.js` is a single self-contained browser script. It reads the archive's own database files directly, so it doesn't depend on the viewer's internals.
-- Everything kashibox adds lives in `data/.appdata/` inside your archive, next to the extension's own files, so it is easy to back up or remove.
+`server.js` is a small dependency-free Node server. `starplayer.js` is a single self-contained browser script that reads the database files directly.
 
-| File in `data/.appdata/` | What it holds |
+### The archive folder
+
+```
+<archive>/
+  data/
+    .appdata/
+      db_videos.js  db_authors.js  db_texts.js     videos, accounts, captions
+      db_likes.js   db_bookmarked.js  db_following.js   what is in each collection
+      stars.json  sessions.json  watch.json         written by kashibox
+    Likes/      covers/<id>.jpg   videos/<id>.mp4
+    Favorites/  covers/<id>.jpg   videos/<id>.mp4
+    Following/  Avatars/small_<account>.jpg
+                <account>/covers/<id>.jpg   <account>/videos/<id>.mp4
+```
+
+The `db_*.js` files are `window.<name>_base64="…"` (gzip-compressed JSON, base64). kashibox only reads them; the downloader keeps them up to date. Archives created by the myfaveTT extension use this layout and work as they are.
+
+| File in `data/.appdata/` | Written by kashibox |
 | --- | --- |
 | `stars.json` | stars, groups and levels |
 | `sessions.json` | saved username-tab sessions |
 | `watch.json` | the phone feed's watch log |
-| `starplayer.js` | the UI, copied in from the image on every start |
 
 ## Quick start (Docker)
 
-You need an archive folder produced by the myfaveTT extension (the one containing `Archive.html` and `data/`).
+You need an archive folder in the layout above (for example one kept up to date by ttpull). An empty folder works too: the pages simply say that nothing has been downloaded yet.
 
 ```yaml
 services:
@@ -105,9 +122,7 @@ The image is rebuilt on every push to `master` and published as `:latest`; the d
       - com.centurylinklabs.watchtower.enable=true
 ```
 
-`starplayer.js` is baked into the image and copied into the archive on every container start, so updating the image updates the UI.
-
-> **Note:** the viewer's own `app.js` is served from your archive folder and isn't part of this image. It is only needed from the extension's output; kashibox doesn't modify it.
+The UI is part of the image, so updating the image updates the UI.
 
 ## Companion projects
 
@@ -134,4 +149,4 @@ Branches: work lands on `star-breakaway` (published as `:testing`) and is merged
 
 ## Credits
 
-Built on [myfaveTT](https://github.com/taoqili/myfaveTT) by taoqili, whose extension creates the archive this project reads.
+The archive folder layout is the one used by the [myfaveTT](https://github.com/taoqili/myfaveTT) extension by taoqili, so archives it created can be used directly.

@@ -6,6 +6,9 @@ on:
     paths:
       - starplayer.js
       - server.js
+      - db_stars.js
+      - shell.html
+      - assets/**
       - Dockerfile
       - entrypoint.sh
 

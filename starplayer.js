@@ -1,8 +1,6 @@
 (function () {
   'use strict';
 
-  // True when kashibox serves its own page (shell.html) instead of the myfaveTT viewer's Archive.html
-  const SHELL = Boolean(window.kashiboxShell);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // PERSISTENCE  (server-first with localStorage fallback)
@@ -106,7 +104,6 @@
     saveStarsLocal(); saveGroupsLocal(); saveLevelsLocal();
     serverRev = rev;
     baseSnap = JSON.stringify({ stars: serverData.stars || {}, groups: serverData.groups || [], levels: serverData.levels || {} });
-    refreshAllButtons(); updateToggleBtn();
     if (starsTabActive) renderStarsView();
     if (typeof autotagTabActive !== 'undefined' && autotagTabActive) renderAutotagView();
   }
@@ -207,8 +204,6 @@
       saveStarsLocal();
       saveGroupsLocal();
       saveLevelsLocal();
-      refreshAllButtons();
-      updateToggleBtn();
       if (starsTabActive) renderStarsView();
     }).catch(() => { /* no server — localStorage is fine */ });
   })();
@@ -216,7 +211,7 @@
   // Listen for changes broadcast from pop-out windows
   (() => {
     try {
-      const ch = new BroadcastChannel('myfaveTT_popout');
+      const ch = new BroadcastChannel('kashibox_popout');
       ch.onmessage = e => {
         const { s, g, l, base, openAuthor } = e.data || {};
         if (openAuthor) { openAuthorByName(openAuthor); try { window.focus(); } catch (_) {} }
@@ -226,7 +221,7 @@
           const m = merge3(base, { stars: s || base.stars, groups: g || base.groups, levels: l || base.levels }, { stars, groups, levels });
           stars = m.stars; groups = m.groups; levels = m.levels;
           saveStarsLocal(); saveGroupsLocal(); saveLevelsLocal();
-          refreshAllButtons(); updateToggleBtn(); refreshToolButtons();
+          refreshToolButtons();
           syncToServer();
         }
         if (starsTabActive) renderStarsView();
@@ -365,81 +360,8 @@
     return coverSrc.replace('/covers/', '/videos/').replace(/\.jpg$/, '.mp4');
   }
 
-  // Cache of the archive data object found in React state
-  let _archiveData = null;
-
-  // Walk the React fiber tree to find the component state that holds
-  // { videoDescriptions, videos, authors } — app.js deletes window.db/dbvd
-  // after consuming them, so the fiber is the only reliable source.
-  function findArchiveData() {
-    if (SHELL) return _dbCache;   // no viewer: the database files are the data
-    if (_archiveData && _archiveData.videoDescriptions) return _archiveData;
-
-    const candidates = [
-      document.getElementById('archive'),
-      document.querySelector('main'),
-      document.body,
-    ].filter(Boolean);
-
-    let rootFiber = null;
-    for (const el of candidates) {
-      const k = Object.keys(el).find(k =>
-        k.startsWith('__reactFiber') || k.startsWith('__reactInternalInstance'));
-      if (k) { rootFiber = el[k]; break; }
-    }
-    if (!rootFiber) return null;
-
-    function isArchiveObj(v) {
-      return v && typeof v === 'object' && v.videoDescriptions && v.videos;
-    }
-
-    // Walk a function-component hook linked list
-    function searchHooks(hook) {
-      let h = hook;
-      while (h) {
-        const v = h.memoizedState;
-        if (isArchiveObj(v)) return v;
-        // Context value lives one level deeper for some hook shapes
-        if (v && typeof v === 'object' && isArchiveObj(v.value)) return v.value;
-        h = h.next;
-      }
-      return null;
-    }
-
-    const stack = [rootFiber];
-    let walked = 0;
-    while (stack.length && walked < 200000) {
-      const fiber = stack.pop();
-      if (!fiber) continue;
-      walked++;
-
-      // Class component state
-      if (fiber.memoizedState && !fiber.memoizedState.next) {
-        if (isArchiveObj(fiber.memoizedState)) {
-          _archiveData = fiber.memoizedState; return _archiveData;
-        }
-      }
-      // Function component hooks (linked list — has .next)
-      if (fiber.memoizedState && fiber.memoizedState.next !== undefined) {
-        const found = searchHooks(fiber.memoizedState);
-        if (found) { _archiveData = found; return _archiveData; }
-      }
-      // Context.Provider value prop
-      const p = fiber.memoizedProps;
-      if (p) {
-        if (isArchiveObj(p.value)) { _archiveData = p.value; return _archiveData; }
-        if (isArchiveObj(p))       { _archiveData = p;       return _archiveData; }
-      }
-
-      if (fiber.sibling) stack.push(fiber.sibling);
-      if (fiber.child)   stack.push(fiber.child);
-    }
-    return null;
-  }
-
-  // app.js keeps its data in a module-level variable, so the fiber walk can come
-  // up empty. Load the db files directly as a fallback.
-  let _dbCache = null, _dbLoading = false, _dbFailed = false, _fiberFailAt = 0;
+  // The archive database (db_*.js) is read straight from the files, once, and kept here.
+  let _dbCache = null, _dbLoading = false, _dbFailed = false;
 
   async function loadArchiveDb() {
     // required: needed for names/descriptions; optional: only used to locate an author's files
@@ -487,7 +409,6 @@
           _dbCache = d;
           if (starsTabActive) renderStarsView();
           if (autotagTabActive) renderAutotagView();
-          if (panelOpen) renderPanel();
           return d;
         })
         .catch(e => { _dbFailed = true; console.warn('[starplayer] archive db load failed', e); throw e; })
@@ -503,11 +424,7 @@
 
   function getVideoInfo(videoId) {
     const id = String(videoId);
-    let data = _dbCache;
-    if (!data && Date.now() - _fiberFailAt > 5000) {
-      data = findArchiveData();
-      if (!data) _fiberFailAt = Date.now();
-    }
+    const data = _dbCache;
     if (!data) { ensureArchiveDb(); return { desc: '', authorName: '' }; }
 
     const desc = (data.videoDescriptions[id] || data.videoDescriptions[videoId]) || '';
@@ -554,7 +471,7 @@
   function coverSrcFor(id) { return `data/${videoDirFor(id)}/covers/${id}.jpg`; }
 
   // Videos that are in the archive but gone from the official lists, newest download first.
-  // Same rule as the archive viewer: downloaded but not in the official list.
+  // A video counts as disappeared when it is downloaded but not in the official list.
   let _disappearedCache = null;
   function disappearedIds() {
     const d = _dbCache;
@@ -601,13 +518,6 @@
     return out.sort((x, y) => y.createTime - x.createTime);
   }
 
-  function tabForCover(coverSrc) {
-    if (coverSrc.includes('data/Likes/'))     return 'likes';
-    if (coverSrc.includes('data/Favorites/')) return 'bookmarked';
-    if (coverSrc.includes('data/Following/')) return 'following';
-    return null;
-  }
-
   // ═══════════════════════════════════════════════════════════════════════════
   // TOGGLE STAR
   // ═══════════════════════════════════════════════════════════════════════════
@@ -624,9 +534,6 @@
       stars[videoId] = { id: videoId, coverSrc, authorName: authorName || '', desc: desc || '' };
     }
     saveStars();
-    refreshAllButtons();
-    updateToggleBtn();
-    if (panelOpen)      renderPanel();
     if (starsTabActive) renderStarsView();
   }
 
@@ -634,349 +541,6 @@
   // STAR BUTTONS ON MAIN-LIST CARDS
   // ═══════════════════════════════════════════════════════════════════════════
 
-  function injectOrUpdateButton(coverDiv) {
-    const img = coverDiv.querySelector('img.thumbnail');
-    const src = img && img.getAttribute('src');
-    const videoId = getVideoIdFromSrc(src);
-    if (!videoId) return;
-
-    let btn = coverDiv.querySelector('.star-btn');
-    if (!btn) {
-      btn = document.createElement('button');
-      btn.className = 'star-btn';
-      btn.textContent = '★';
-      btn.addEventListener('click', e => {
-        e.stopPropagation();
-        e.preventDefault();
-        const s = coverDiv.querySelector('img.thumbnail')?.getAttribute('src');
-        const id = getVideoIdFromSrc(s || '');
-        if (id) toggleStar(id, s);
-      });
-      coverDiv.appendChild(btn);
-    }
-
-    // Rows are recycled by the virtual list, so keep the braces button on the current video
-    let bb = coverDiv.querySelector('.braces-list-btn');
-    if (!bb) {
-      bb = makeBracesBtn('braces-list-btn', videoId, 15);
-      coverDiv.appendChild(bb);
-    }
-    bb.dataset.vid = videoId;
-    bb._refresh();
-
-    const on = Boolean(stars[videoId]);
-    btn.classList.toggle('star-active', on);
-    btn.title = on ? 'Remove from Stars' : 'Add to Stars';
-  }
-
-  function refreshAllButtons() {
-    document.querySelectorAll('div.cover').forEach(coverDiv => {
-      const btn = coverDiv.querySelector('.star-btn');
-      if (!btn) return;
-      const src = coverDiv.querySelector('img.thumbnail')?.getAttribute('src') || '';
-      const id  = getVideoIdFromSrc(src);
-      if (!id) return;
-      const on = Boolean(stars[id]);
-      btn.classList.toggle('star-active', on);
-      btn.title = on ? 'Remove from Stars' : 'Add to Stars';
-    });
-  }
-
-  function scanCards() {
-    if (SHELL) return;
-    document.querySelectorAll('div.cover').forEach(injectOrUpdateButton);
-    document.querySelectorAll('div.cover').forEach(interceptCoverClick);
-    applyMobileCards();
-    stampLastRun();
-    applyBrand();
-  }
-
-  // ── Branding: replace the viewer's header wordmark and tab icon ──────────────
-  // Done with CSS keyed on a data attribute (the header is React-managed, so its DOM is left alone).
-  const BRAND_ICON_INNER = '<polygon points="23.50,1.40 24.97,4.58 28.45,4.99 25.88,7.37 26.56,10.81 23.50,9.10 20.44,10.81 21.12,7.37 18.55,4.99 22.03,4.58" fill="#ffe066" stroke="#ffe066" stroke-width="1.4" stroke-linejoin="round"/><circle cx="21.6" cy="5.6" r=".7" fill="#fff8d6"/><rect x="5" y="15.5" width="22" height="13" rx="3.6" fill="#ff9ec4"/><rect x="3.4" y="11" width="25.2" height="6.6" rx="3.1" fill="#ffc2dc"/><ellipse cx="10.6" cy="9.6" rx="3.1" ry="2.3" fill="#9be7d4" transform="rotate(-18 10.6 9.6)"/><ellipse cx="16.2" cy="9.8" rx="3.1" ry="2.3" fill="#9be7d4" transform="rotate(18 16.2 9.8)"/><circle cx="13.4" cy="10.7" r="1.7" fill="#6fd3bb"/><circle cx="12.4" cy="22.4" r="1.15" fill="#5b3a4a"/><circle cx="19.6" cy="22.4" r="1.15" fill="#5b3a4a"/><path d="M14.5 24.3 Q16 25.9 17.5 24.3" fill="none" stroke="#5b3a4a" stroke-width="1.15" stroke-linecap="round"/><circle cx="9.9" cy="24.4" r="1.7" fill="#ff6f9f" opacity=".55"/><circle cx="22.1" cy="24.4" r="1.7" fill="#ff6f9f" opacity=".55"/>';
-  const BRAND_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' + BRAND_ICON_INNER + '</svg>';
-  const BRAND_LOGO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 28" width="108" height="28">'
-    + '<g transform="scale(.875)">' + BRAND_ICON_INNER + '</g>'
-    + '<text x="32" y="20.5" font-size="19" font-weight="700" textLength="75" lengthAdjust="spacingAndGlyphs" '
-    + 'font-family="ui-rounded,\'Arial Rounded MT Bold\',Nunito,Quicksand,\'Varela Round\',system-ui,sans-serif">'
-    + '<tspan fill="#ffb3d1">kashi</tspan><tspan fill="#9be7d4">box</tspan></text></svg>';
-  const svgUri = svg => 'data:image/svg+xml,' + encodeURIComponent(svg);
-
-  function applyBrand() {
-    if (!document.getElementById('sp-brand-style')) {
-      const st = document.createElement('style');
-      st.id = 'sp-brand-style';
-      st.textContent = `
-        div.logo[data-sp-brand] {
-          width: 108px; height: 28px;
-          background: url("${svgUri(BRAND_LOGO_SVG)}") left center / contain no-repeat;
-        }
-        div.logo[data-sp-brand] > * { display: none !important; }
-      `;
-      document.head.appendChild(st);
-    }
-    const logo = document.querySelector('div.logo');
-    if (logo && !logo.hasAttribute('data-sp-brand')) logo.setAttribute('data-sp-brand', '1');
-
-    let link = document.querySelector('link[rel~="icon"]');
-    if (!link) { link = document.createElement('link'); link.rel = 'icon'; document.head.appendChild(link); }
-    const href = svgUri(BRAND_ICON_SVG);
-    if (link.getAttribute('href') !== href) { link.type = 'image/svg+xml'; link.setAttribute('href', href); }
-  }
-
-  // The viewer's "Last run: today." only gives a relative day. Put the real time after it.
-  // Done with a data attribute + CSS ::after so the viewer's own (React-managed) DOM isn't touched.
-  function stampLastRun() {
-    const root = document.getElementById('archive');
-    if (!root) return;
-    const para = [...root.querySelectorAll('p')].find(el => /^\s*Last run:/.test(el.textContent));
-    if (!para) return;
-
-    let data = _dbCache;
-    if (!data && Date.now() - _fiberFailAt > 5000) {
-      data = findArchiveData();
-      if (!data) _fiberFailAt = Date.now();
-    }
-    if (!data) { ensureArchiveDb(); return; }
-
-    // Which list is on screen? The covers' folder tells us.
-    const img = root.querySelector('img[src*="data/Likes/"], img[src*="data/Favorites/"]');
-    const kind = img && tabForCover(img.getAttribute('src'));
-    const list = kind === 'bookmarked' ? data.bookmarked : kind === 'likes' ? data.likes : null;
-    const run = list && list.lastRun;
-    const ms = run && Math.max(Number(run.start) || 0, Number(run.finish) || 0);
-    if (!ms) return;
-
-    const when = new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-    if (para.getAttribute('data-sp-lastrun') !== when) para.setAttribute('data-sp-lastrun', when);
-  }
-
-  // Intercept thumbnail clicks to open our overlay instead of React's player.
-  // We attach on BOTH the cover div AND the thumbnail img in the capture phase
-  // with stopImmediatePropagation to ensure React's handlers never fire.
-  function interceptCoverClick(coverDiv) {
-    if (coverDiv._overlayBound) return;
-    coverDiv._overlayBound = true;
-
-    function handleClick(e) {
-      // Don't intercept star button or other control clicks
-      if (e.target.closest('.star-btn') || e.target.closest('.braces-btn') || e.target.closest('.overlay-ctrl-btn')) return;
-      e.stopImmediatePropagation();
-      e.preventDefault();
-      const img = coverDiv.querySelector('img.thumbnail');
-      const src = img && img.getAttribute('src');
-      const videoId = getVideoIdFromSrc(src);
-      if (!videoId || !src) return;
-
-      // Debug: log the row DOM so we can see what's available
-      const row = coverDiv.parentElement;
-      console.log('[starplayer click] coverDiv.parentElement HTML:', row?.innerHTML?.slice(0, 800));
-      const meta = scrapeRowMeta(coverDiv);
-      console.log('[starplayer click] scraped meta:', JSON.stringify(meta));
-
-      // Build context list from currently visible thumbnails
-      const contextList = buildContextFromDOM();
-      const idx = contextList.findIndex(v => v.id === videoId);
-      openVideoOverlay(idx >= 0 ? idx : 0, contextList);
-    }
-
-    coverDiv.addEventListener('click', handleClick, true);
-    // Also intercept on the thumbnail image itself
-    const img = coverDiv.querySelector('img.thumbnail');
-    if (img) {
-      img.addEventListener('click', handleClick, true);
-    }
-  }
-
-  // Scrape author name and caption from row DOM siblings of a cover div.
-  // Works even when window.E / window._mftt are not available.
-  function scrapeRowMeta(coverDiv) {
-    const row = coverDiv.parentElement;
-    if (!row) return { authorName: '', desc: '' };
-    const scope = row.querySelector('.column-titles') || row;
-
-    let authorName = '';
-    let desc = '';
-
-    // Author: first short text (2–40 chars, no newlines)
-    const authorSelectors = ['a', '.link', '[class*="author"]', '[class*="Author"]',
-      '[class*="nick"]', '[class*="Nick"]', '[class*="user"]', '[class*="User"]',
-      '.searchable', '.underline'];
-    for (const sel of authorSelectors) {
-      const el = scope.querySelector(sel);
-      const t = el?.textContent?.trim();
-      if (t && t.length >= 2 && t.length <= 40 && !t.includes('\n')) {
-        authorName = t.replace(/^@/, '');
-        break;
-      }
-    }
-
-    // Caption: try class-based selectors first, then fall back to all leaf text nodes
-    const descSelectors = ['[class*="desc"]', '[class*="caption"]', '[class*="content"]',
-      '[class*="title"]', '.searchable', '.underline'];
-    for (const sel of descSelectors) {
-      const el = scope.querySelector(sel);
-      const t = el?.textContent?.trim();
-      if (t && t !== authorName && t !== '@' + authorName && t.length > 2) {
-        desc = t;
-        break;
-      }
-    }
-
-    // Fallback: walk every leaf element in the full row, prefer texts that look like captions
-    if (!desc) {
-      // Patterns to reject: pure counts (1.2K), durations (0:45), short dates (Jan 5), pure numbers
-      const junkRe = /^[\d.,]+[KMBkm%]?$|^\d+:\d+$|^[A-Z][a-z]{2}\s+\d+$|^\d+$/;
-      const candidates = [];
-      row.querySelectorAll('*').forEach(el => {
-        if (el.children.length > 0) return;
-        const t = el.textContent?.trim();
-        if (!t || t.length < 3) return;
-        if (t === authorName || t === '@' + authorName) return;
-        if (junkRe.test(t)) return;
-        candidates.push(t);
-      });
-      // Prefer entries that contain spaces (likely real captions vs single-word ui labels)
-      desc = candidates.find(t => t.includes(' ')) || candidates[0] || '';
-    }
-
-    return { authorName, desc };
-  }
-
-  function buildContextFromDOM() {
-    const list = [];
-    const seen = new Set();
-    document.querySelectorAll('div.cover img.thumbnail').forEach(img => {
-      const src = img.getAttribute('src');
-      const id  = getVideoIdFromSrc(src);
-      if (!id || seen.has(id)) return;
-      seen.add(id);
-      const coverDiv = img.closest('div.cover');
-      const { authorName, desc } = scrapeRowMeta(coverDiv);
-      list.push({ id, coverSrc: src, videoPath: getVideoPath(src), authorName, desc });
-    });
-    return list;
-  }
-
-  function applyMobileCards() {
-    if (window.innerWidth >= 768) return;
-
-    // Inject caption overlays into each cover thumbnail
-    document.querySelectorAll('div.cover').forEach(coverDiv => {
-      // Re-render caption if the src changed (virtualized list recycles rows)
-      const img = coverDiv.querySelector('img.thumbnail');
-      const src = img ? (img.getAttribute('src') || '') : '';
-      if (coverDiv.dataset.spCapSrc === src) return; // already up-to-date
-      coverDiv.dataset.spCapSrc = src;
-
-      coverDiv.querySelector('.sp-cap')?.remove();
-
-      const videoId = getVideoIdFromSrc(src);
-      if (!videoId) return;
-
-      const { desc, authorName } = getVideoInfo(videoId);
-      let txt = '';
-      if (authorName) txt = '@' + authorName;
-      if (desc) txt += (txt ? '\n' : '') + (desc.length > 100 ? desc.slice(0, 100) + '…' : desc);
-
-      // Fallback: scrape text from sibling cells in the row
-      if (!txt) {
-        const row = coverDiv.parentElement;
-        if (row) {
-          const scope = row.querySelector('.column-titles') || row;
-          const el = scope.querySelector('a, .link, .searchable, .underline');
-          if (el) txt = el.textContent.trim().slice(0, 80);
-        }
-      }
-
-      if (!txt) return;
-      const cap = document.createElement('div');
-      cap.className = 'sp-cap';
-      cap.textContent = txt;
-      coverDiv.appendChild(cap);
-
-      // Add metadata overlay (like count, date) for card view
-      if (!coverDiv.querySelector('.sp-meta')) {
-        const E = window.E;
-        const v = E && E.videos && E.videos[videoId];
-        if (v) {
-          const meta = document.createElement('div');
-          meta.className = 'sp-meta';
-          const parts = [];
-          if (v.diggCount != null) parts.push('♥ ' + formatCount(v.diggCount));
-          if (v.createTime) {
-            const d = new Date(v.createTime * 1000);
-            parts.push(d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }));
-          }
-          meta.textContent = parts.join('  ·  ');
-          coverDiv.appendChild(meta);
-        }
-      }
-    });
-
-    // Reposition rows into 2-column grid
-    applyMobileGridLayout();
-
-    // Mark and hide "Explain" nav tab on mobile (app.js renders it; useless on mobile)
-    document.querySelectorAll('nav > div').forEach(div => {
-      if (/explain/i.test(div.textContent.trim())) {
-        div.classList.add('explain-tab');
-      }
-    });
-    // Also hide any stray "Explain" buttons
-    document.querySelectorAll('button').forEach(btn => {
-      if (/^explain$/i.test(btn.textContent.trim())) {
-        btn.style.setProperty('display', 'none', 'important');
-      }
-    });
-  }
-
-  function formatCount(n) {
-    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
-    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
-    return String(n);
-  }
-
-  // Reposition react-window's absolutely-positioned rows into a 2-column card grid
-  function applyMobileGridLayout() {
-    if (window.innerWidth >= 768) return;
-
-    // Find the virtualized list container — the element with position:relative
-    // that holds absolutely-positioned row children
-    const main = document.querySelector('main');
-    if (!main) return;
-
-    // The react-window container is deeply nested: main > div > div[style*="position: relative"]
-    const container = main.querySelector('[style*="position: relative"]');
-    if (!container) return;
-
-    const rows = Array.from(container.children).filter(el => {
-      // Only process video rows (skip info banner and header, which are the first 2 items)
-      return el.querySelector('div.cover');
-    });
-
-    if (rows.length === 0) return;
-
-    const gap = 6;
-    const colWidth = 'calc(50% - ' + (gap / 2) + 'px)';
-    const cardHeight = Math.round(window.innerWidth / 2 * 16 / 9); // 9:16 aspect ratio per half-width
-
-    rows.forEach((row, i) => {
-      const col = i % 2;
-      const gridRow = Math.floor(i / 2);
-
-      row.style.setProperty('width', colWidth, 'important');
-      row.style.setProperty('left', col === 0 ? '0px' : `calc(50% + ${gap / 2}px)`, 'important');
-      row.style.setProperty('top', (gridRow * (cardHeight + gap)) + 'px', 'important');
-      row.style.setProperty('height', cardHeight + 'px', 'important');
-      row.classList.add('mobile-card-row');
-    });
-
-    // Adjust container height to fit grid
-    const totalGridRows = Math.ceil(rows.length / 2);
-    const totalHeight = totalGridRows * (cardHeight + gap);
-    container.style.setProperty('height', totalHeight + 'px', 'important');
-  }
 
   // ═══════════════════════════════════════════════════════════════════════════
   // OPEN VIDEO (from panel or Stars tab)
@@ -994,7 +558,6 @@
   }
 
   function openVideo(coverSrc) {
-    closePanel();
     const videoId = getVideoIdFromSrc(coverSrc);
     if (!videoId) return;
     // In stars view, use the exact rendered list so order and lvl-only entries match
@@ -1248,118 +811,6 @@
     }
 
     content.appendChild(controls);
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // BOTTOM-RIGHT QUICK-ACCESS PANEL
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  let panelEl   = null;
-  let panelOpen = false;
-
-  function renderPanel() {
-    document.getElementById('star-panel')?.remove();
-    const starList = Object.values(stars);
-
-    panelEl = document.createElement('div');
-    panelEl.id = 'star-panel';
-
-    const hdr = document.createElement('div');
-    hdr.id = 'star-panel-header';
-    hdr.innerHTML = `<span>★ Stars (${starList.length})</span>`;
-    const x = document.createElement('button');
-    x.id = 'star-panel-close';
-    x.textContent = '✕';
-    x.addEventListener('click', closePanel);
-    hdr.appendChild(x);
-    panelEl.appendChild(hdr);
-
-    const grid = document.createElement('div');
-    grid.id = 'star-panel-grid';
-
-    if (!starList.length) {
-      const e = document.createElement('p');
-      e.id = 'star-panel-empty';
-      e.innerHTML = 'No stars yet.<br>Click ★ on any video to add it.';
-      grid.appendChild(e);
-    } else {
-      starList.forEach(star => {
-        const info = getVideoInfo(star.id);
-        const authorName = info.authorName || star.authorName || '';
-        const desc       = info.desc       || star.desc       || '';
-        const item = document.createElement('div');
-        item.className = 'star-panel-item';
-
-        const cw = document.createElement('div');
-        cw.className = 'star-panel-cover';
-        cw.title = 'Open video';
-        cw.addEventListener('click', () => openVideo(star.coverSrc));
-
-        const img = document.createElement('img');
-        img.src = star.coverSrc;
-        img.loading = 'lazy';
-        cw.appendChild(img);
-
-        const rm = document.createElement('button');
-        rm.className = 'star-panel-remove';
-        rm.title = 'Remove from Stars';
-        rm.textContent = '✕';
-        rm.addEventListener('click', e => {
-          e.stopPropagation();
-          delete stars[star.id];
-          saveStars();
-          refreshAllButtons(); updateToggleBtn(); renderPanel();
-        });
-        cw.appendChild(rm);
-        item.appendChild(cw);
-
-        if (authorName) {
-          const a = document.createElement('div');
-          a.className = 'star-panel-author';
-          setAuthorLink(a, authorName);
-          item.appendChild(a);
-        }
-        if (desc) {
-          const d = document.createElement('div');
-          d.className = 'star-panel-desc';
-          d.textContent = desc.length > 60 ? desc.slice(0, 60) + '…' : desc;
-          item.appendChild(d);
-        }
-
-        grid.appendChild(item);
-      });
-    }
-
-    panelEl.appendChild(grid);
-    document.body.appendChild(panelEl);
-  }
-
-  function openPanel()  { panelOpen = true;  renderPanel(); toggleBtn.classList.add('star-toggle-active'); }
-  function closePanel() {
-    panelOpen = false;
-    document.getElementById('star-panel')?.remove();
-    panelEl = null;
-    toggleBtn?.classList.remove('star-toggle-active');
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // BOTTOM-RIGHT TOGGLE BUTTON
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  let toggleBtn;
-
-  function createToggleBtn() {
-    toggleBtn = document.createElement('button');
-    toggleBtn.id = 'star-toggle';
-    toggleBtn.addEventListener('click', () => { if (panelOpen) closePanel(); else openPanel(); });
-    updateToggleBtn();
-    document.body.appendChild(toggleBtn);
-  }
-
-  function updateToggleBtn() {
-    const n = Object.keys(stars).length;
-    toggleBtn.textContent = '★ ' + n;
-    toggleBtn.title = n + ' star' + (n !== 1 ? 's' : '');
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1619,7 +1070,6 @@
 
   // ═══════════════════════════════════════════════════════════════════════════
   // LIBRARY PAGES — Likes, Favorites and Following, built from the archive database
-  // (shell mode: these replace the pages the myfaveTT viewer used to draw)
   // ═══════════════════════════════════════════════════════════════════════════
 
   let listTabKind = null;      // 'likes' | 'bookmarked' | 'following' while one of the pages is showing
@@ -1633,7 +1083,7 @@
   };
 
   // Downloaded videos of a collection, newest first.
-  //   'official'  what the platform still lists (the viewer's default Likes / Favorites view)
+  //   'official'  what the platform still lists (the default Likes / Favorites view)
   //   'gone'      downloaded, but no longer in the official list
   //   'all'       the official ones first, then the gone ones
   function collectionItems(kind, mode) {
@@ -1711,8 +1161,6 @@
     }
     if (!mobile) closePlayer();
     closeVideoOverlay();
-    closePanel();
-    if (toggleBtn) toggleBtn.style.display = 'none';
     const main = document.querySelector('main');
     main?.style.setProperty('display', 'none');
     if (listTabKind !== kind) { listQuery = ''; }
@@ -1737,9 +1185,8 @@
     syncNavActive();
   }
 
-  // Which nav tab is highlighted (shell mode: the nav is kashibox's own, so nothing else keeps it in step)
+  // Which nav tab is highlighted
   function syncNavActive() {
-    if (!SHELL) return;
     const nav = document.querySelector('nav');
     if (!nav) return;
     const sel = activeAuthorId ? null
@@ -1893,7 +1340,6 @@
   let activeView       = '__tagged__'; // null (All Stars / selected groups) | '__tagged__' | '__lvl_groups__' | '__ungrouped__' (Untagged) | '__disappeared__'
   let activeGroupIds   = new Set();   // empty = all stars; non-empty = union of selected groups
   let activeLvl        = new Set();   // empty = no filter; set of numbers = multi-select
-  let lvlSectionOpen   = true;
   let mobileStarsLvlOpen = false;     // mobile: whether inline lvl strip is visible
   let mobileStarsGroupsOpen = false;  // mobile: whether group picker panel is expanded
   let groupSortOrder   = 'alpha';     // 'alpha' | 'count'
@@ -1921,8 +1367,6 @@
     starsTabActive = true;
     if (!isMobilePlayer()) closePlayer();
     document.querySelector('main')?.style.setProperty('display', 'none');
-    toggleBtn.style.display = 'none';
-    closePanel();
 
     if (isMobilePlayer()) { activeMobileTab = 'stars'; updateMobileNavActive(); }
     else {
@@ -1947,7 +1391,6 @@
     if (activeAuthorId) hideAuthorView();
     starsTabActive = false;
     document.querySelector('main')?.style.removeProperty('display');
-    toggleBtn.style.display = '';
     if (starsViewEl) { releaseGridPreviews(starsViewEl); starsViewEl.style.display = 'none'; }
     if (!isMobilePlayer()) document.querySelector('nav .stars-tab')?.classList.remove('active');
   }
@@ -2769,7 +2212,6 @@
   let playerVideoList      = [];
   let playerWinStart       = 0;     // index in playerVideoList of the first rendered phone-feed slide
   let playerColumnOffsets  = [];   // one index per column, independently navigable
-  let playerBuilding       = false;
   let playerViewEl         = null;  // mobile tab-view element (like starsViewEl)
   let playerReturnTab      = null;  // tab to return to when player is closed via X button
   let playerStartId        = null;  // if set, player will start at this video ID
@@ -2823,14 +2265,10 @@
       hideRecentsView();
       showAutotagTab();
     } else {
-      // favs (the Library in shell mode: Likes, Favorites, Following)
+      // favs: the Library (Likes, Favorites, Following)
       if (playerOpen) closePlayer();
       hideRecentsView();
-      if (SHELL) { showListTab(listTabKind || 'bookmarked'); }
-      else {
-        showMainContent();
-        document.querySelector('nav div.bookmarked')?.click();
-      }
+      showListTab(listTabKind || 'bookmarked');
     }
     if (!skipAnim) {
       requestAnimationFrame(() => applySwipeEnter(getSwipeViewEl(), newIdx > oldIdx ? 'left' : 'right'));
@@ -2924,7 +2362,7 @@
       { id: 'home',    label: 'Home',    svg: '<path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/>' },
       { id: 'stars',   label: 'Stars',   svg: '<path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>' },
       { id: 'recents', label: 'Recents', svg: '<path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zm4.24 16L11 13.5V7h1.5v5.87l4.75 2.82-1.01 1.74z"/>' },
-      { id: 'favs',    label: SHELL ? 'Library' : 'Favs',    svg: '<path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>' },
+      { id: 'favs',    label: 'Library',    svg: '<path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>' },
       { id: 'review',  label: 'Review',  svg: '<path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/>' },
     ];
     tabs.forEach(({ id, label, svg }) => {
@@ -2944,14 +2382,14 @@
     document.body.appendChild(nav);
   }
 
-  const TAB_LABELS = { home: 'Home', stars: 'Stars', recents: 'Recents', favs: SHELL ? 'Library' : 'Favs', review: 'Review' };
+  const TAB_LABELS = { home: 'Home', stars: 'Stars', recents: 'Recents', favs: 'Library', review: 'Review' };
 
   function getSwipeViewEl() {
     if (activeMobileTab === 'home')    return playerViewEl;
     if (activeMobileTab === 'stars')   return document.getElementById('stars-view');
     if (activeMobileTab === 'recents') return recentsGridEl;
     if (activeMobileTab === 'review')  return autotagViewEl;
-    if (SHELL && activeMobileTab === 'favs') return listViewEl;
+    if (activeMobileTab === 'favs') return listViewEl;
     return document.querySelector('main');
   }
 
@@ -3242,135 +2680,6 @@
     document.addEventListener('touchcancel', () => endTouch(0, 0), { passive: true });
   }
 
-  function numCols() { return window.innerWidth < 768 ? 1 : 3; }
-
-  // Walk React's fiber tree from a root element to find the react-window
-  // VariableSizeList and extract all video IDs from its itemKey prop.
-  function extractIdsFromFiber() {
-    if (SHELL) return [];
-    // Try several candidate elements for the React fiber root
-    const candidates = [
-      document.getElementById('archive'),
-      document.querySelector('main'),
-      document.body,
-    ].filter(Boolean);
-
-    let rootFiber = null;
-    for (const el of candidates) {
-      const k = Object.keys(el).find(k =>
-        k.startsWith('__reactFiber') || k.startsWith('__reactInternalInstance'));
-      if (k) { rootFiber = el[k]; console.log('[Fiber] root on', el.id || el.tagName, k.slice(0,20)); break; }
-    }
-
-    if (!rootFiber) {
-      console.log('[Fiber] no React fiber found on any candidate element');
-      return [];
-    }
-
-    const ids = [];
-    let walked = 0;
-
-    // Iterative (not recursive) — avoids call-stack overflow on mobile,
-    // where the JS stack limit is far smaller than on desktop.
-    const stack = [rootFiber];
-    while (stack.length > 0 && walked < 50000) {
-      const fiber = stack.pop();
-      if (!fiber) continue;
-      walked++;
-      const p = fiber.memoizedProps;
-      if (p && typeof p.itemCount === 'number' && p.itemCount > 0) {
-        console.log('[Fiber] list-like node itemCount=' + p.itemCount +
-          ' hasItemKey=' + (typeof p.itemKey === 'function'));
-        if (typeof p.itemKey === 'function') {
-          for (let i = 2; i < p.itemCount; i++) {
-            const id = p.itemKey(i);
-            if (typeof id === 'string' && id.length > 8) ids.push(id);
-          }
-          // Don't descend into children of a matched list node; do continue siblings
-          if (fiber.sibling) stack.push(fiber.sibling);
-          continue;
-        }
-      }
-      // Push sibling before child so child is processed first (depth-first order)
-      if (fiber.sibling) stack.push(fiber.sibling);
-      if (fiber.child)   stack.push(fiber.child);
-    }
-
-    console.log('[Fiber] walked', walked, 'nodes, ids:', ids.length);
-    return ids;
-  }
-
-  // Build the video list by briefly switching to Likes then Bookmarked tabs,
-  // reading IDs from the React fiber each time, then restoring the active tab.
-  async function buildVideoList() {
-    if (SHELL) return [];   // the Home feed reads the database directly
-    playerBuilding = true;
-    const list = [];
-    const seen = new Set();
-
-    // Remember which tab is currently active so we can restore it
-    const prevTab = document.querySelector('nav div.active:not(.stars-tab):not(.player-tab)');
-
-    async function collectTab(tabClass, videoPath, coverPath) {
-      const tabEl = document.querySelector(`nav div.${tabClass}`);
-      if (!tabEl) return;
-      tabEl.click();
-      await new Promise(r => setTimeout(r, 800));
-
-      // Primary: React fiber (gets full list regardless of scroll position)
-      let ids = extractIdsFromFiber();
-      console.log(`[Player] ${tabClass} via fiber: ${ids.length}`);
-
-      // Fallback: collect from whichever thumbnails are currently in the DOM
-      if (ids.length === 0) {
-        ids = [];
-        document.querySelectorAll('img.thumbnail').forEach(img => {
-          const id = getVideoIdFromSrc(img.getAttribute('src') || '');
-          if (id) ids.push(id);
-        });
-        console.log(`[Player] ${tabClass} via DOM thumbnails: ${ids.length}`);
-      }
-
-      // Collect author names and captions from whichever rows are currently visible in the DOM.
-      const authorMap = {};
-      const descMap = {};
-      const covers = document.querySelectorAll('div.cover');
-      covers.forEach(coverDiv => {
-        const imgId = getVideoIdFromSrc(coverDiv.querySelector('img.thumbnail')?.getAttribute('src') || '');
-        if (!imgId) return;
-        const { authorName, desc } = scrapeRowMeta(coverDiv);
-        if (authorName) authorMap[imgId] = authorName;
-        if (desc) descMap[imgId] = desc;
-      });
-      console.log('[Player] author map sample:', Object.entries(authorMap).slice(0, 3));
-
-      for (const id of ids) {
-        if (seen.has(id)) continue;
-        seen.add(id);
-        list.push({ id, videoPath: videoPath(id), coverSrc: coverPath(id), authorName: authorMap[id] || '', desc: descMap[id] || '' });
-      }
-    }
-
-    await collectTab('likes',
-      id => `data/Likes/videos/${id}.mp4`,
-      id => `data/Likes/covers/${id}.jpg`
-    );
-
-    await collectTab('bookmarked',
-      id => `data/Favorites/videos/${id}.mp4`,
-      id => `data/Favorites/covers/${id}.jpg`
-    );
-
-    // Restore the original tab
-    (prevTab || document.querySelector('nav div.likes'))?.click();
-
-    const ordered = await orderHomeList(list);
-
-    console.log('[Player] total videos:', ordered.length);
-    playerBuilding = false;
-    return ordered;
-  }
-
   // ═══════════════════════════════════════════════════════════════════════════
   // PLAYER — OVERLAY
   // ═══════════════════════════════════════════════════════════════════════════
@@ -3378,7 +2687,7 @@
   function isMobilePlayer() { return window.innerWidth < 768; }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // RECENTS GRID (mobile) — custom cover grid replacing the React virtual list
+  // RECENTS GRID (mobile) — the most recent likes as a cover grid
   // ═══════════════════════════════════════════════════════════════════════════
 
   async function showRecentsView() {
@@ -3391,15 +2700,8 @@
     if (recentsGridBuilt) return;
 
     recentsGridEl.innerHTML = '<div id="recents-grid-loading">Loading…</div>';
-    let ids;
-    if (SHELL) {
-      await archiveDbPromise().catch(() => {});
-      ids = collectionItems('likes', 'official').map(v => v.id);
-    } else {
-      document.querySelector('nav div.likes')?.click();
-      await new Promise(r => setTimeout(r, 600));
-      ids = extractIdsFromFiber();
-    }
+    await archiveDbPromise().catch(() => {});
+    const ids = collectionItems('likes', 'official').map(v => v.id);
     recentsGridEl.innerHTML = '';
 
     // Build context list for the video overlay (same shape as stars context)
@@ -3424,19 +2726,16 @@
       if (open) {
         statsOverlay.innerHTML = '';
 
-        // ── Build stats from archive data (E is module-scoped in app.js, not window.E)
-        // findArchiveData() walks the React fiber and returns the full E object
-        // because E has both videoDescriptions and videos properties.
-        const archData = findArchiveData();
-        const lk = archData && archData.likes;
-        const total      = (lk && lk.total)                        || ids.length;
-        const downloaded = (lk && lk.downloaded && lk.downloaded.size) || 0;
+        // ── Stats from the archive database
+        const lk = _dbCache && _dbCache.likes;
+        const total      = (lk && lk.total) || ids.length;
+        const downloaded = (lk && lk.downloaded && lk.downloaded.length) || 0;
 
-        // disappeared = downloaded videos no longer in officialList (mirrors app.js Ke.disappeared)
+        // disappeared = downloaded videos no longer in the official list
         let disappeared = 0;
-        if (lk && lk.downloaded && lk.officialList) {
+        if (lk && lk.downloaded && lk.officialList && lk.officialList.length) {
           const offSet = new Set(lk.officialList);
-          disappeared = [...lk.downloaded].filter(n => !offSet.has(n)).length;
+          disappeared = lk.downloaded.filter(n => !offSet.has(n)).length;
         }
 
         // date from lastRun (timestamps in seconds)
@@ -3444,28 +2743,6 @@
         if (lk && lk.lastRun) {
           const ts = Math.max(lk.lastRun.start || 0, lk.lastRun.finish || 0);
           if (ts > 0) lastRunDate = ts;
-        }
-
-        // ── Find Redux dispatch — context value shape is {store} so dispatch
-        //    is at val.store.dispatch or val.dispatch (older react-redux)
-        function findDispatch() {
-          const rootEl = [document.getElementById('archive'), document.querySelector('main'), document.body]
-            .filter(Boolean).find(el => Object.keys(el).some(k => k.startsWith('__reactFiber') || k.startsWith('__reactInternalInstance')));
-          if (!rootEl) return null;
-          const rootKey = Object.keys(rootEl).find(k => k.startsWith('__reactFiber') || k.startsWith('__reactInternalInstance'));
-          const stack = [rootEl[rootKey]]; let walked = 0;
-          while (stack.length && walked < 200000) {
-            const fiber = stack.pop(); if (!fiber) continue; walked++;
-            const val = fiber.memoizedProps && fiber.memoizedProps.value;
-            if (val) {
-              // react-redux 8+: context value = {store, subscription}
-              const d = (val.store && val.store.dispatch) || val.dispatch;
-              if (typeof d === 'function') return d;
-            }
-            if (fiber.sibling) stack.push(fiber.sibling);
-            if (fiber.child)   stack.push(fiber.child);
-          }
-          return null;
         }
 
         // ── Render stats row ─────────────────────────────────────────────────
@@ -3485,12 +2762,7 @@
           p.appendChild(mkSpan(`⛔️ ${disappeared}`, ev => {
             ev.stopPropagation();
             statsOverlay.classList.remove('recents-stats-open');
-            if (SHELL) { listScope.likes = 'gone'; listTabKind = null; setMobileTab('favs'); showListTab('likes'); return; }
-            // Switch to Likes tab in React + dispatch disappeared view
-            document.querySelector('nav div.likes')?.click();
-            const dispatch = findDispatch();
-            if (dispatch) dispatch({ type: 'routes/click_disappeared_video_count' });
-            setMobileTab('home');
+            listScope.likes = 'gone'; listTabKind = null; setMobileTab('favs'); showListTab('likes');
           }));
         }
 
@@ -3798,7 +3070,7 @@
   // otherwise the app's own lists are read (that switches tabs behind the scenes)
   async function buildHomeList() {
     try { const l = await buildVideoListFromDb(); if (l.length) return l; } catch (e) { console.warn('[Feed] database list failed', e); }
-    return buildVideoList();
+    return [];
   }
 
   let spFeedMuted = true;   // one mute setting for every phone feed and video: on until the user turns sound on
@@ -3834,11 +3106,10 @@
   }
 
   // Desktop: open a new pop-out player window without touching the current tab.
-  // The list comes from the archive db, so no React tabs need to be clicked.
+  // The list comes from the archive db.
   async function launchPlayerWindow() {
     let list = [];
     try { list = await buildVideoListFromDb(); } catch (e) { console.warn('[Player] db list failed', e); }
-    if (!list.length) list = await buildVideoList();   // fallback: scrapes the tabs
     if (list.length) popoutPlayer(list, 0);
   }
 
@@ -3876,11 +3147,8 @@
   }
 
   // Show #player-view immediately as a fixed loading screen.
-  // Does NOT hide <main> — the fixed overlay covers it visually,
-  // and keeping <main> in the normal display state lets React re-render
-  // freely during buildVideoList tab-switching (avoids mobile page crashes).
+  // The fixed overlay covers the page, so nothing else needs to be hidden.
   function showMobilePlayerLoading() {
-    closePanel();
     if (!playerViewEl) {
       playerViewEl = document.createElement('div');
       playerViewEl.id = 'player-view';
@@ -3918,207 +3186,6 @@
     }
 
     renderMobileScrollFeed(playerViewEl);
-  }
-
-  // Navigate a single column independently. Rebuilds only that column's content.
-  function navigateColumn(colIdx, dir) {
-    const next = playerColumnOffsets[colIdx] + dir;
-    if (next < 0 || next >= playerVideoList.length) return;
-    playerColumnOffsets[colIdx] = next;
-    rebuildColumn(colIdx);
-    updatePlayerCounter();
-  }
-
-  function rebuildColumn(colIdx) {
-    const col = document.querySelector(`#player-stage .player-column[data-col="${colIdx}"]`);
-    if (!col) return;
-    col.querySelector('video')?.pause();
-    col.innerHTML = '';
-    const idx = playerColumnOffsets[colIdx];
-    if (idx >= 0 && idx < playerVideoList.length) {
-      col.appendChild(buildPlayerColumn(playerVideoList[idx], colIdx));
-    }
-  }
-
-  function updatePlayerCounter() {
-    const el = document.getElementById('player-counter');
-    if (!el) return;
-    const total = playerVideoList.length;
-    if (!total) return;
-    const min = Math.min(...playerColumnOffsets) + 1;
-    const max = Math.max(...playerColumnOffsets) + 1;
-    el.textContent = min === max ? `${min} / ${total}` : `${min}–${max} / ${total}`;
-  }
-
-  function renderPlayerOverlay() {
-    document.getElementById('player-overlay')?.remove();
-    const cols  = numCols();
-    const total = playerVideoList.length;
-
-    // Ensure offsets array matches current column count
-    if (playerColumnOffsets.length !== cols) {
-      playerColumnOffsets = Array.from({ length: cols }, (_, i) => i);
-    }
-
-    const overlay = document.createElement('div');
-    overlay.id = 'player-overlay';
-    overlay.setAttribute('tabindex', '0');
-
-    // ── Header ────────────────────────────────────────────────────────────────
-    const header = document.createElement('div');
-    header.id = 'player-header';
-
-    // Global ← advances all columns back by cols
-    const prevBtn = document.createElement('button');
-    prevBtn.className = 'player-nav-btn';
-    prevBtn.innerHTML = '&#8592;';
-    prevBtn.disabled = Math.min(...playerColumnOffsets) < cols;
-    prevBtn.addEventListener('click', () => {
-      const base = Math.max(0, Math.min(...playerColumnOffsets) - cols);
-      playerColumnOffsets = Array.from({ length: cols }, (_, i) => base + i);
-      renderPlayerOverlay();
-    });
-
-    const titleGroup = document.createElement('div');
-    titleGroup.id = 'player-title-group';
-    const title = document.createElement('span');
-    title.id = 'player-title';
-    title.textContent = 'Player';
-    const counter = document.createElement('span');
-    counter.id = 'player-counter';
-    const min = total ? Math.min(...playerColumnOffsets) + 1 : 0;
-    const max = total ? Math.max(...playerColumnOffsets) + 1 : 0;
-    counter.textContent = !total
-      ? (playerBuilding ? 'Loading…' : 'No videos found')
-      : (min === max ? `${min} / ${total}` : `${min}–${max} / ${total}`);
-    titleGroup.appendChild(title);
-    titleGroup.appendChild(counter);
-
-    // Global → advances all columns forward by cols
-    const nextBtn = document.createElement('button');
-    nextBtn.className = 'player-nav-btn';
-    nextBtn.innerHTML = '&#8594;';
-    nextBtn.disabled = Math.max(...playerColumnOffsets) + cols >= total;
-    nextBtn.addEventListener('click', () => {
-      const base = Math.max(...playerColumnOffsets) + 1;
-      playerColumnOffsets = Array.from({ length: cols }, (_, i) =>
-        Math.min(base + i, total - 1));
-      renderPlayerOverlay();
-    });
-
-    const rightBtns = document.createElement('div');
-    rightBtns.id = 'player-header-right';
-
-    const popoutBtn = document.createElement('button');
-    popoutBtn.className = 'player-header-btn';
-    popoutBtn.title = 'Pop out into floating window';
-    popoutBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6M10 14L21 3M9 3H3v18h18v-6"/></svg>';
-    popoutBtn.addEventListener('click', popoutPlayer);
-
-    const closeBtn = document.createElement('button');
-    closeBtn.className = 'player-header-btn';
-    closeBtn.title = 'Close Player';
-    closeBtn.textContent = '✕';
-    closeBtn.addEventListener('click', closePlayer);
-
-    // Hotkey legend (non-interactive)
-    const hotkeys = document.createElement('span');
-    hotkeys.id = 'player-hotkeys';
-    hotkeys.textContent = cols > 1 ? 'Q W E  ↑  A S D  ↓' : 'Q ↑  A ↓';
-
-    rightBtns.appendChild(hotkeys);
-    rightBtns.appendChild(popoutBtn);
-    rightBtns.appendChild(closeBtn);
-
-    header.appendChild(prevBtn);
-    header.appendChild(titleGroup);
-    header.appendChild(nextBtn);
-    header.appendChild(rightBtns);
-    overlay.appendChild(header);
-
-    // ── Stage: desktop = side-by-side columns | mobile = scroll-snap feed ──────
-    if (cols > 1) {
-      const stage = document.createElement('div');
-      stage.id = 'player-stage';
-      for (let i = 0; i < cols; i++) {
-        const col = document.createElement('div');
-        col.className = 'player-column';
-        col.dataset.col = i;
-        const idx = playerColumnOffsets[i];
-        if (idx < total) col.appendChild(buildPlayerColumn(playerVideoList[idx], i));
-        else col.classList.add('player-column-empty');
-        stage.appendChild(col);
-      }
-      overlay.appendChild(stage);
-    } else {
-      renderMobileScrollFeed(overlay);
-      // Mobile: swipe on the overlay container (more reliable than per-slide)
-      let _otsx = 0, _otsy = 0, _odir = null, _oswiping = false;
-      overlay.addEventListener('touchstart', e => {
-        _otsx = e.touches[0].clientX; _otsy = e.touches[0].clientY;
-        _odir = null; _oswiping = false;
-      }, { passive: true });
-      overlay.addEventListener('touchmove', e => {
-        const dx = e.touches[0].clientX - _otsx;
-        const dy = e.touches[0].clientY - _otsy;
-        if (!_odir && (Math.abs(dx) > 8 || Math.abs(dy) > 8))
-          _odir = Math.abs(dx) > Math.abs(dy) ? 'h' : 'v';
-        if (_odir !== 'h') return;
-        const tidx = MOBILE_TABS.indexOf(activeMobileTab);
-        if ((dx < 0 && tidx >= MOBILE_TABS.length - 1) || (dx > 0 && tidx <= 0)) return;
-        _oswiping = true;
-        overlay.style.transform = `translateX(${dx * 0.35}px)`;
-        showSwipeHint(dx, tidx);
-      }, { passive: true });
-      overlay.addEventListener('touchend', e => {
-        const dx = e.changedTouches[0].clientX - _otsx;
-        const dy = e.changedTouches[0].clientY - _otsy;
-        hideSwipeHint();
-        if (!_oswiping) return;
-        if (Math.abs(dx) >= 60 && Math.abs(dx) > Math.abs(dy)) {
-          const tidx = MOBILE_TABS.indexOf(activeMobileTab);
-          const newTab = dx < 0 ? MOBILE_TABS[tidx + 1] : MOBILE_TABS[tidx - 1];
-          if (newTab) { doSwipe(newTab, dx < 0 ? 'left' : 'right', overlay); return; }
-        }
-        overlay.style.transition = 'transform 0.2s ease';
-        overlay.style.transform = '';
-        setTimeout(() => { overlay.style.transition = ''; }, 200);
-      }, { passive: true });
-    }
-
-    document.body.appendChild(overlay);
-
-    // Keyboard navigation (all screen sizes)
-    const colKeys = {
-      q: [0, -1], w: [1, -1], e: [2, -1],
-      a: [0,  1], s: [1,  1], d: [2,  1],
-    };
-    overlay.addEventListener('keydown', ev => {
-      if (ev.key === 'Escape')     { closePlayer(); return; }
-      if (ev.key === 'ArrowRight' && !nextBtn.disabled) { nextBtn.click(); return; }
-      if (ev.key === 'ArrowLeft'  && !prevBtn.disabled) { prevBtn.click(); return; }
-      const mapping = colKeys[ev.key.toLowerCase()];
-      if (mapping) {
-        const [col, dir] = mapping;
-        if (col < cols) navigateColumn(col, dir);
-      }
-    });
-
-    // Swipe gestures only for desktop columns (mobile uses native scroll-snap)
-    if (cols > 1) {
-      let _swipeY = 0;
-      overlay.addEventListener('touchstart', e => {
-        _swipeY = e.touches[0].clientY;
-      }, { passive: true });
-      overlay.addEventListener('touchend', e => {
-        const dy = _swipeY - e.changedTouches[0].clientY;
-        if (Math.abs(dy) < 50) return;
-        if (dy > 0 && !nextBtn.disabled) nextBtn.click();
-        else if (dy < 0 && !prevBtn.disabled) prevBtn.click();
-      }, { passive: true });
-    }
-
-    overlay.focus();
   }
 
   // ── Mobile scroll-snap player feed ─────────────────────────────────────────
@@ -4980,113 +4047,6 @@
     requestAnimationFrame(setSlideHeights);
   }
 
-  function buildPlayerColumn(item, colIdx) {
-    const { id, videoPath, coverSrc, authorName } = item;
-
-    const wrap = document.createElement('div');
-    wrap.className = 'player-video-wrap';
-
-    const video = document.createElement('video');
-    video.src = videoPath;
-    video.muted = true;
-    video.autoplay = true;
-    video.playsInline = true;
-    video.poster = coverSrc;
-    video.className = 'player-video';
-    video.addEventListener('playing', () => { video.poster = ''; }, { once: true });
-    video.addEventListener('ended', () => { video.currentTime = 0; video.play().catch(() => {}); });
-    video.addEventListener('contextmenu', e => { e.preventDefault(); video.paused ? video.play().catch(() => {}) : video.pause(); });
-    wrap.appendChild(video);
-
-    const controls = document.createElement('div');
-    controls.className = 'player-controls';
-
-    // Center-right: star + add-to-group
-    const rightCenter = document.createElement('div');
-    rightCenter.className = 'player-right-center';
-
-    const starBtn = document.createElement('button');
-    starBtn.className = 'player-ctrl-btn player-star-btn' + (stars[id] ? ' active' : '');
-    starBtn.innerHTML = '★';
-    starBtn.title = stars[id] ? 'Remove from Stars' : 'Add to Stars';
-    starBtn.addEventListener('click', e => {
-      e.stopPropagation();
-      toggleStar(id, coverSrc);
-      starBtn.classList.toggle('active', Boolean(stars[id]));
-      starBtn.title = stars[id] ? 'Remove from Stars' : 'Add to Stars';
-    });
-
-    const groupBtn = document.createElement('button');
-    groupBtn.className = 'player-ctrl-btn player-group-btn';
-    groupBtn.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>';
-    groupBtn.title = 'Add to group';
-    groupBtn.addEventListener('click', e => { e.stopPropagation(); showGroupPicker(groupBtn, id); });
-
-    rightCenter.appendChild(starBtn);
-    rightCenter.appendChild(makeBracesBtn('player-ctrl-btn player-braces-btn', id, 24));
-    rightCenter.appendChild(groupBtn);
-    controls.appendChild(rightCenter);
-
-    // Bottom-left: author + caption
-    {
-      const info = getVideoInfo(id);
-      const name = info.authorName || authorName || '';
-      const caption = info.desc || '';
-      if (name) {
-        const authDiv = document.createElement('div');
-        authDiv.className = 'player-author';
-        authDiv.textContent = '@' + name;
-        controls.appendChild(authDiv);
-      }
-      if (caption) {
-        const capDiv = document.createElement('div');
-        capDiv.className = 'player-caption';
-        capDiv.textContent = caption.length > 120 ? caption.slice(0, 120) + '…' : caption;
-        controls.appendChild(capDiv);
-      }
-    }
-
-    // Bottom-center: per-column ↑ ↓ navigation
-    const colNav = document.createElement('div');
-    colNav.className = 'player-col-nav';
-
-    const upBtn = document.createElement('button');
-    upBtn.className = 'player-ctrl-btn player-col-nav-btn';
-    upBtn.innerHTML = '&#8679;';
-    upBtn.title = 'Previous video (col ' + (colIdx + 1) + ')';
-    upBtn.disabled = playerColumnOffsets[colIdx] <= 0;
-    upBtn.addEventListener('click', e => { e.stopPropagation(); navigateColumn(colIdx, -1); });
-
-    const downBtn = document.createElement('button');
-    downBtn.className = 'player-ctrl-btn player-col-nav-btn';
-    downBtn.innerHTML = '&#8681;';
-    downBtn.title = 'Next video (col ' + (colIdx + 1) + ')';
-    downBtn.disabled = playerColumnOffsets[colIdx] >= playerVideoList.length - 1;
-    downBtn.addEventListener('click', e => { e.stopPropagation(); navigateColumn(colIdx, 1); });
-
-    colNav.appendChild(upBtn);
-    colNav.appendChild(downBtn);
-    controls.appendChild(colNav);
-
-    // Bottom-right: mute toggle
-    let muted = true;
-    const muteBtn = document.createElement('button');
-    muteBtn.className = 'player-ctrl-btn player-mute-btn';
-    muteBtn.innerHTML = muteIcon(true);
-    muteBtn.title = 'Unmute';
-    muteBtn.addEventListener('click', e => {
-      e.stopPropagation();
-      muted = !muted;
-      video.muted = muted;
-      muteBtn.innerHTML = muteIcon(muted);
-      muteBtn.title = muted ? 'Unmute' : 'Mute';
-    });
-    controls.appendChild(muteBtn);
-
-    wrap.appendChild(controls);
-    return wrap;
-  }
-
   function muteIcon(muted) {
     return muted
       ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>'
@@ -5114,7 +4074,7 @@
     const apiOrigin  = location.origin;
 
     win.document.write(`<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><title>myfaveTT</title>
+<html lang="en"><head><meta charset="UTF-8"><title>kashibox</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%;overflow:hidden;background:#000;color:#ddd;font-family:system-ui,sans-serif;position:relative}
@@ -5192,7 +4152,7 @@ function lg(){return groupsData;}
 function ll(){return levelsData;}
 
 let _bc=null;
-try{_bc=new BroadcastChannel('myfaveTT_popout');}catch(_){}
+try{_bc=new BroadcastChannel('kashibox_popout');}catch(_){}
 
 // Saving: the server refuses a save made from an out-of-date copy. This window keeps the copy it last saw (base) and, on a
 // conflict, merges its own changes into the server's latest instead of overwriting it.
@@ -5458,7 +4418,7 @@ render();
     if (logTabActive) return { kind: 'log' };
     if (listTabKind) return { kind: 'list', list: listTabKind };
     if (starsTabActive) return { kind: 'stars' };
-    return { kind: 'react' };   // the app's own pages (Likes, Favorites, Following, Explain)
+    return { kind: 'stars' };   // the app's own pages (Likes, Favorites, Following, Explain)
   }
 
   // Where to go when username tab `id` closes: its remembered view, skipping username tabs that are
@@ -5483,7 +4443,6 @@ render();
       case 'list':    showListTab(d.list); return;
       case 'autotag': showAutotagTab(); return;
       case 'log':     showLogTab();     return;
-      case 'react':   if (SHELL) break; showMainContent(); return;   // the app keeps its own tab selected underneath
     }
     showStarsTab();
   }
@@ -5498,7 +4457,6 @@ render();
     if (!openAuthors.some(a => a.id === id)) openAuthors.push({ id, name });
     activeAuthorId = id;
     closeVideoOverlay();
-    closePanel();
     document.body.classList.add('sp-author-open');
 
     const main = document.querySelector('main');
@@ -5517,7 +4475,6 @@ render();
         document.querySelector('nav .stars-tab')?.classList.remove('active');
       }
       main?.style.setProperty('display', 'none');
-      toggleBtn.style.display = 'none';
     }
 
     if (!authorViewEl) {
@@ -5627,7 +4584,7 @@ render();
     return card;
   }
 
-  // Keep the nav's author tabs in sync with openAuthors (React may rebuild the nav)
+  // Keep the nav's author tabs in sync with openAuthors
   function syncAuthorTabs() {
     const nav = document.querySelector('nav');
     if (!nav) return;
@@ -6102,10 +5059,8 @@ render();
       document.querySelector('nav .stars-tab')?.classList.remove('active');
     }
     closeVideoOverlay();
-    closePanel();
     logTabActive = true;
     document.querySelector('main')?.style.setProperty('display', 'none');
-    toggleBtn.style.display = 'none';
     document.body.classList.add('sp-log-open');
     document.querySelector('nav .log-tab')?.classList.add('active');
     if (!logViewEl) buildLogView();
@@ -6407,10 +5362,8 @@ render();
       document.querySelector('nav .stars-tab')?.classList.remove('active');
     }
     closeVideoOverlay();
-    closePanel();
     autotagTabActive = true;
     document.querySelector('main')?.style.setProperty('display', 'none');
-    toggleBtn.style.display = 'none';
     document.body.classList.add('sp-autotag-open');
     if (isMobilePlayer()) { activeMobileTab = 'review'; updateMobileNavActive(); }
     else document.querySelector('nav .autotag-tab')?.classList.add('active');
@@ -7034,13 +5987,11 @@ render();
       if (!t.title) t.title = t.textContent.trim();
     });
 
-    // Shell mode: Likes, Favorites and Following are kashibox's own pages
-    if (SHELL) {
-      [['.likes', 'likes'], ['.bookmarked', 'bookmarked'], ['.following', 'following']].forEach(([sel, kind]) => {
-        const el = nav.querySelector(sel);
-        if (el && !el._spWired) { el._spWired = true; el.addEventListener('click', () => showListTab(kind)); }
-      });
-    }
+    // Likes, Favorites and Following are kashibox's own pages
+    [['.likes', 'likes'], ['.bookmarked', 'bookmarked'], ['.following', 'following']].forEach(([sel, kind]) => {
+      const el = nav.querySelector(sel);
+      if (el && !el._spWired) { el._spWired = true; el.addEventListener('click', () => showListTab(kind)); }
+    });
 
     // Stars tab — after .following
     if (!nav.querySelector('.stars-tab')) {
@@ -7117,39 +6068,10 @@ render();
     atUpdateStrips();
   }
 
-  function watchNavClicks() {
-    const nav = document.querySelector('nav');
-    if (!nav) return;
-    nav.addEventListener('click', e => {
-      const tab = e.target.closest('.pressable');
-      if (!tab || playerBuilding) return; // ignore clicks while collecting video IDs
-      const isOwnTab = (SHELL && (tab.classList.contains('likes') || tab.classList.contains('bookmarked') || tab.classList.contains('following'))) || tab.classList.contains('stars-tab') || tab.classList.contains('author-tab') || tab.classList.contains('log-tab') || tab.classList.contains('autotag-tab');
-      if (!isOwnTab && (starsTabActive || activeAuthorId || logTabActive || autotagTabActive)) showMainContent();
-      if (!tab.classList.contains('player-tab') && playerOpen && isMobilePlayer()) closePlayer();
-    });
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // MUTATION OBSERVER
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  let scanTimer = null;
-
-  function scheduleScan() {
-    clearTimeout(scanTimer);
-    scanTimer = setTimeout(scanCards, 50);
-  }
-
   function startObserving() {
     const root = document.getElementById('archive');
     if (!root) { setTimeout(startObserving, 300); return; }
 
-    if (!SHELL) {
-      new MutationObserver(scheduleScan).observe(root, {
-        subtree: true, childList: true, attributes: true, attributeFilter: ['src'],
-      });
-      scanCards();
-    }
     if (!window._atLoopStarted) { window._atLoopStarted = true; setTimeout(atPollRun, 1500); atGlobalLoop(); }
 
     if (isMobilePlayer()) {
@@ -7162,7 +6084,6 @@ render();
       const nav = document.querySelector('nav');
       if (nav) new MutationObserver(injectNavTabs).observe(nav, { childList: true });
       injectNavTabs();
-      watchNavClicks();
       ensureArchiveDb();
       showDefaultStarsView();
     }
@@ -7182,8 +6103,8 @@ render();
   }
 
   // ── Expose live API for pop-out windows ──────────────────────────────────
-  window._mfttWin = {
-    applyStars:  s  => { stars  = s;  saveStarsLocal();  refreshAllButtons(); updateToggleBtn(); if (starsTabActive) renderStarsView(); },
+  window._kashiboxWin = {
+    applyStars:  s  => { stars  = s;  saveStarsLocal();   if (starsTabActive) renderStarsView(); },
     applyGroups: g  => { groups = g;  saveGroupsLocal(); if (starsTabActive) renderStarsView(); },
     applyLevels: lv => { levels = lv; saveLevelsLocal(); if (starsTabActive) renderStarsView(); },
     merge3,   // exposed for the test harness
@@ -7196,80 +6117,16 @@ render();
   function injectStyles() {
     const s = document.createElement('style');
     s.textContent = `
-      /* The logo links out to the viewer's website; keep it a plain logo */
-      header .logo { pointer-events: none !important; cursor: default !important; }
-      /* ── Exact time after the viewer's "Last run: today." ── */
-      p[data-sp-lastrun]::after { content: ' ' attr(data-sp-lastrun); opacity: 0.75; }
 
-      /* ── Star buttons on main-list cards ── */
-      div.cover { position: relative; }
-      .star-btn {
-        position: absolute; top: 3px; right: 3px; z-index: 10;
-        background: none; border: none; padding: 0;
-        width: 22px; height: 22px; font-size: 15px; line-height: 22px;
-        text-align: center; color: rgba(255,255,255,0.4); cursor: pointer;
-        text-shadow: 0 1px 3px rgba(0,0,0,0.9);
-        transition: color .1s, transform .1s; opacity: 0;
-      }
-      div.cover:hover .star-btn, .star-btn.star-active { opacity: 1; }
-      .star-btn:hover { color: gold; transform: scale(1.25); }
-      .star-btn.star-active { color: gold; }
 
       /* ── Braces tag buttons ── */
       .braces-btn svg { display: block; pointer-events: none; }
-      .braces-list-btn {
-        position: absolute; top: 3px; right: 27px; z-index: 10;
-        width: 22px; height: 22px; padding: 0; background: none; border: none;
-        display: flex; align-items: center; justify-content: center;
-        color: rgba(255,255,255,0.4); cursor: pointer; opacity: 0;
-        filter: drop-shadow(0 1px 3px rgba(0,0,0,.9));
-        transition: color .1s, transform .1s;
-      }
-      div.cover:hover .braces-list-btn, .braces-list-btn.braces-on { opacity: 1; }
-      .braces-list-btn:hover { color: #4fc3f7; transform: scale(1.2); }
-      .braces-list-btn.braces-on, .overlay-braces-btn.braces-on, .player-braces-btn.braces-on { color: #4fc3f7; }
+      .overlay-braces-btn.braces-on, .player-braces-btn.braces-on { color: #4fc3f7; }
       .grid-braces-btn { right: 28px !important; }
       .grid-braces-btn:hover { background: rgba(30,110,160,.85) !important; color: #fff !important; }
       .grid-braces-btn.braces-on { color: #4fc3f7 !important; opacity: 1 !important; }
 
-      /* ── Bottom-right toggle ── */
-      #star-toggle {
-        position: fixed; bottom: 20px; right: 20px; z-index: 1000;
-        background: #222; color: #ddd; border: 1px solid #555;
-        border-radius: 20px; padding: 6px 14px; font-size: 14px;
-        cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.5);
-        transition: background .15s, border-color .15s, color .15s;
-      }
-      #star-toggle:hover { background: #2e2e2e; }
-      #star-toggle.star-toggle-active { color: gold; border-color: gold; }
 
-      /* ── Bottom-right panel ── */
-      #star-panel {
-        position: fixed; bottom: 72px; right: 20px; z-index: 999;
-        background: #1e1e1e; border: 1px solid #555; border-radius: 8px;
-        width: 360px; max-height: 70vh; display: flex; flex-direction: column;
-        box-shadow: 0 4px 20px rgba(0,0,0,.7); overflow: hidden;
-      }
-      #star-panel-header {
-        display: flex; justify-content: space-between; align-items: center;
-        padding: 10px 14px; border-bottom: 1px solid #444;
-        font-size: 14px; font-weight: bold; color: gold; flex-shrink: 0;
-      }
-      #star-panel-close { background: none; border: none; color: #aaa; cursor: pointer; font-size: 16px; padding: 0; }
-      #star-panel-close:hover { color: #fff; }
-      #star-panel-grid { overflow-y: auto; padding: 10px; display: grid; grid-template-columns: repeat(3,1fr); gap: 8px; }
-      #star-panel-empty { grid-column:1/-1; text-align:center; color:#777; padding:24px 0; font-size:13px; line-height:1.7; margin:0; }
-      .star-panel-item { display:flex; flex-direction:column; gap:3px; min-width:0; }
-      .star-panel-cover { position:relative; aspect-ratio:9/16; overflow:hidden; border-radius:4px; background:#2a2a2a; cursor:pointer; }
-      .star-panel-cover img { width:100%; height:100%; object-fit:cover; display:block; transition:filter .15s; }
-      .star-panel-cover:hover img { filter:brightness(.75); }
-      .star-panel-cover::after { content:'▶'; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); color:#fff; font-size:22px; opacity:0; pointer-events:none; transition:opacity .15s; text-shadow:0 1px 4px rgba(0,0,0,.8); }
-      .star-panel-cover:hover::after { opacity:1; }
-      .star-panel-remove { position:absolute; top:3px; right:3px; background:rgba(0,0,0,.6); border:none; border-radius:50%; color:#ccc; width:18px; height:18px; font-size:10px; cursor:pointer; display:flex; align-items:center; justify-content:center; opacity:0; transition:opacity .1s,background .1s; padding:0; }
-      .star-panel-cover:hover .star-panel-remove { opacity:1; }
-      .star-panel-remove:hover { background:rgba(180,0,0,.8); color:#fff; }
-      .star-panel-author { font-size:11px; color:#aaa; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .star-panel-desc   { font-size:11px; color:#777; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
       /* ── Stars & Player nav tabs ── */
       nav .stars-tab, nav .player-tab, nav .session-tab, nav .log-tab, nav .autotag-tab {
@@ -7280,24 +6137,20 @@ render();
 
       /* ── Icon-only top nav (labels hidden; title tooltips added in JS) ── */
       nav { margin-left: 20px !important; }
-      nav .likes, nav .bookmarked, nav .following, nav .readme,
-      nav .stars-tab, nav .player-tab, nav .session-tab, nav .log-tab, nav .autotag-tab {
+      nav .likes, nav .bookmarked, nav .following, nav .stars-tab, nav .player-tab, nav .session-tab, nav .log-tab, nav .autotag-tab {
         font-size: 0 !important; gap: 0 !important;
         margin: 3.3px 2px 0 !important; padding: 0 14px !important;
         justify-content: center; border-radius: 6px 6px 0 0;
         transition: color .15s, background .15s;
       }
-      nav .likes svg, nav .bookmarked svg, nav .following svg, nav .readme svg,
-      nav .stars-tab svg, nav .player-tab svg, nav .session-tab svg, nav .log-tab svg, nav .autotag-tab svg {
+      nav .likes svg, nav .bookmarked svg, nav .following svg, nav .stars-tab svg, nav .player-tab svg, nav .session-tab svg, nav .log-tab svg, nav .autotag-tab svg {
         width: 20px !important; height: 20px !important; margin: 0 !important;
       }
       nav .likes:not(.active):hover, nav .bookmarked:not(.active):hover,
-      nav .following:not(.active):hover, nav .readme:not(.active):hover,
-      nav .stars-tab:not(.active):hover, nav .player-tab:not(.active):hover, nav .session-tab:not(.menu-open):hover, nav .log-tab:not(.active):hover, nav .autotag-tab:not(.active):hover {
+      nav .following:not(.active):hover, nav .stars-tab:not(.active):hover, nav .player-tab:not(.active):hover, nav .session-tab:not(.menu-open):hover, nav .log-tab:not(.active):hover, nav .autotag-tab:not(.active):hover {
         color: var(--active, #d7d7d7); background: rgba(255,255,255,.05);
       }
-      nav .likes.active, nav .bookmarked.active, nav .following.active, nav .readme.active,
-      nav .stars-tab.active, nav .player-tab.active, nav .session-tab.menu-open, nav .log-tab.active, nav .autotag-tab.active {
+      nav .likes.active, nav .bookmarked.active, nav .following.active, nav .stars-tab.active, nav .player-tab.active, nav .session-tab.menu-open, nav .log-tab.active, nav .autotag-tab.active {
         color: var(--active, #d7d7d7); background: rgba(255,255,255,.09);
         border-bottom: 3px solid var(--active, #d7d7d7); cursor: default;
       }
@@ -7332,23 +6185,21 @@ render();
         color: var(--inactive, rgb(160,160,160)) !important;
         background: none !important; border-bottom-color: transparent !important;
       }
-      /* ── Player + Explain tabs sit to the right of the search field ──
-         They stay in the nav DOM (React owns Explain, other code looks up
-         "nav .player-tab") and are positioned out of the flow instead. */
+      /* ── Player + Sessions buttons sit at the right end of the header ──
+         They stay in the nav DOM (other code looks up "nav .player-tab")
+         and are positioned out of the flow instead. */
       @media (min-width: 769px) {
         header:has(> nav) {
           position: relative;
-          padding-right: calc(var(--left-padding, 20px) + 168px) !important;
+          padding-right: calc(var(--left-padding, 20px) + 112px) !important;
         }
-        header:has(> nav) nav .readme,
         header:has(> nav) nav .player-tab,
         header:has(> nav) nav .session-tab {
           position: absolute !important; z-index: 2; top: 3.3px !important; bottom: 0; margin: 0 !important;
           box-sizing: border-box; width: 52px; padding: 0 !important;
         }
-        header:has(> nav) nav .readme     { right: var(--left-padding, 20px); }
-        header:has(> nav) nav .player-tab  { right: calc(var(--left-padding, 20px) + 56px); }
-        header:has(> nav) nav .session-tab { right: calc(var(--left-padding, 20px) + 112px); }
+        header:has(> nav) nav .player-tab  { right: var(--left-padding, 20px); }
+        header:has(> nav) nav .session-tab { right: calc(var(--left-padding, 20px) + 56px); }
       }
 
       #autotag-view { display: none; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; position: relative; }
@@ -7748,42 +6599,9 @@ render();
         #video-overlay { bottom: var(--sp-nav-base, 56px); } /* above bottom nav */
       }
 
-      /* ── Player overlay ── */
-      #player-overlay {
-        position: fixed; inset: 0; z-index: 3000;
-        background: #0d0d0d; display: flex; flex-direction: column;
-      }
-      #player-header {
-        display: flex; align-items: center; gap: 8px;
-        padding: 8px 14px; background: #1a1a1a;
-        border-bottom: 1px solid #2a2a2a; flex-shrink: 0;
-      }
       #player-title-group { flex: 1; display: flex; align-items: baseline; gap: 10px; justify-content: center; }
       #player-title { font-size: 15px; font-weight: 600; }
       #player-counter { font-size: 12px; color: #666; }
-      #player-header-right { display: flex; align-items: center; gap: 6px; }
-      .player-nav-btn {
-        background: none; border: 1px solid #444; border-radius: 4px;
-        color: #ccc; cursor: pointer; padding: 5px 13px; font-size: 16px; line-height: 1;
-        transition: background .15s;
-      }
-      .player-nav-btn:hover { background: #2a2a2a; }
-      .player-nav-btn:disabled { opacity: .3; cursor: default; }
-      .player-header-btn {
-        background: none; border: 1px solid #444; border-radius: 4px;
-        color: #ccc; cursor: pointer; padding: 5px 8px;
-        display: flex; align-items: center; justify-content: center;
-        transition: background .15s;
-      }
-      .player-header-btn:hover { background: #2a2a2a; color: #fff; }
-      #player-stage { flex: 1; display: flex; min-height: 0; }
-      .player-column {
-        flex: 1; position: relative; background: #000;
-        border-right: 1px solid #1a1a1a; overflow: hidden;
-        display: flex; align-items: stretch;
-      }
-      .player-column:last-child { border-right: none; }
-      .player-column-empty { background: #0a0a0a; }
       .player-video-wrap { flex: 1; position: relative; }
       .player-video { width: 100%; height: 100%; object-fit: contain; display: block; }
       .player-controls { position: absolute; inset: 0; pointer-events: none; }
@@ -7818,22 +6636,7 @@ render();
       }
       .player-mute-btn { position: absolute; bottom: 10px; right: 10px; pointer-events: auto; }
 
-      /* Per-column navigation buttons — horizontal row on desktop */
-      .player-col-nav {
-        position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
-        display: flex; flex-direction: row; gap: 8px;
-        pointer-events: auto; align-items: center;
-      }
-      .player-col-nav-btn {
-        width: 34px !important; height: 34px !important; font-size: 18px !important;
-      }
-      .player-col-nav-btn:disabled { opacity: .25; cursor: default; }
 
-      /* Hotkey legend in header */
-      #player-hotkeys {
-        font-size: 11px; color: #444; letter-spacing: .5px; user-select: none;
-        font-family: monospace; padding: 0 6px;
-      }
 
       /* ── Mobile scroll-snap feed ── */
       #player-feed {
@@ -7853,15 +6656,8 @@ render();
 
       /* Tablets and small desktops: tighten the star panel */
       @media (max-width: 768px) {
-        /* Player: only first column visible */
-        .player-column:not([data-col="0"]) { display: none; }
-        /* Hotkeys are desktop-only */
-        #player-hotkeys { display: none; }
-        /* Hide header bar on mobile — bottom nav replaces it */
-        #player-header { display: none !important; }
         /* Slightly bigger touch targets */
         .player-ctrl-btn { width: 52px; height: 52px; font-size: 22px; }
-        .player-col-nav-btn { width: 42px !important; height: 42px !important; font-size: 20px !important; }
         /* Stars: hide sidebar, show compact mobile header instead */
         #stars-view { flex-direction: column; }
         #stars-sidebar { display: none !important; }
@@ -7997,8 +6793,6 @@ render();
         }
         #recents-stats-overlay.recents-stats-open { display: block; }
 
-        /* ── Hide star bubble on mobile ── */
-        #star-toggle { display: none !important; }
 
         /* ── Mobile player: fixed full-screen view (display toggled via JS) ── */
         #player-view {
@@ -8036,7 +6830,7 @@ render();
           user-select: none; -webkit-user-select: none;
         }
 
-        /* ── Hide original React nav entirely on mobile ── */
+        /* ── The top nav is replaced by the bottom bar on phones ── */
         nav { display: none !important; }
 
         /* ── Custom bottom nav bar ── */
@@ -8081,68 +6875,20 @@ render();
           position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important;
           bottom: 72px !important; max-height: none !important; z-index: 500;
         }
-        /* ── Mobile card grid layout ── */
-        main { overflow-x: hidden !important; }
-        main > * { min-width: 0 !important; }
 
-        /* Hide header row (column titles) on mobile */
-        main [style*="position: absolute"][style*="height: 40px"] { display: none !important; }
 
-        /* Card rows: fill width, show cover as card */
-        .mobile-card-row {
-          border-radius: 8px !important; overflow: hidden !important;
-        }
-        .mobile-card-row > .text,
-        .mobile-card-row > .column-titles { display: none !important; }
 
-        /* Cover fills the card */
-        div.cover {
-          width: 100% !important; height: 100% !important;
-          border-radius: 8px !important; overflow: hidden !important;
-        }
-        div.cover img.thumbnail {
-          width: 100% !important; height: 100% !important;
-          object-fit: cover !important; border-radius: 8px !important;
-        }
 
-        /* Hide all text columns — card shows only cover + overlay */
-        div.cover ~ * { display: none !important; }
 
-        /* Caption overlay injected by applyMobileCards() */
-        .sp-cap {
-          position: absolute; bottom: 0; left: 0; right: 0;
-          background: linear-gradient(transparent, rgba(0,0,0,.85));
-          color: #fff; font-size: 10px; line-height: 1.35;
-          padding: 20px 6px 6px; white-space: pre-line;
-          pointer-events: none; z-index: 5;
-          overflow: hidden; display: -webkit-box;
-          -webkit-line-clamp: 3; -webkit-box-orient: vertical;
-        }
 
-        /* Metadata overlay (like count, date) */
-        .sp-meta {
-          position: absolute; top: 4px; left: 4px;
-          font-size: 9px; color: rgba(255,255,255,.7);
-          text-shadow: 0 1px 2px rgba(0,0,0,.8);
-          pointer-events: none; z-index: 5;
-        }
 
-        /* Explain button: hide via CSS as belt-and-suspenders */
-        [class*="explain"], [id*="explain"] { display: none !important; }
       }
 
       /* Phones: star panel and toggle sit above the bottom nav */
       @media (max-width: 480px) {
-        #star-panel {
-          width: calc(100vw - 24px);
-          right: 12px; left: 12px; bottom: 74px;
-        }
-        #star-toggle { bottom: 70px; right: 12px; }
         /* Smaller grid min so more columns fit */
         #stars-grid { grid-template-columns: repeat(auto-fill, minmax(85px, 1fr)); }
 
-        /* ── Mobile player: controls fixed to overlay, not scrolling with slide ── */
-        #player-overlay { overflow: hidden; }
         .player-controls { display: none; }    /* hide per-slide controls */
         #player-overlay-controls {              /* single fixed controls layer */
           position: absolute; inset: 0; pointer-events: none; z-index: 10;
@@ -8195,7 +6941,6 @@ render();
 
       /* Very small phones: 2-col star panel grid */
       @media (max-width: 360px) {
-        #star-panel-grid { grid-template-columns: repeat(2, 1fr); }
       }
 
       #sp-devinfo { position: fixed; left: 8px; right: 8px; top: calc(env(safe-area-inset-top, 0px) + 40px); z-index: 99999;
@@ -8398,7 +7143,6 @@ render();
 
   function init() {
     injectStyles();
-    createToggleBtn();
 
     function tryInject() {
       if (document.querySelector('nav .following')) {

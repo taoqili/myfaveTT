@@ -9,33 +9,6 @@ const ARCHIVE_DIR = process.env.ARCHIVE_DIR || '/archive';
 const PORT        = parseInt(process.env.PORT || '8080', 10);
 const TTPULL_URL  =(process.env.TTPULL_URL || 'http://ttpull:3847').replace(/\/$/, '');
 
-// ── Patch constants (must stay in sync with patch.js) ──────────────────────
-const ANCHOR    = '<script src="data/.appdata/app.js"></script>';
-const INJECTION = '<script src="data/.appdata/starplayer.js"></script>';
-const INTERCEPTOR = `<script>!function(){try{window._mftt={_c:[],dbvd:null};var _s='';var _oc=document.createElement.bind(document);document.createElement=function(t){var el=_oc(t);if((t+'').toLowerCase()==='script'){try{var pd=Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype,'src');if(pd&&pd.set)Object.defineProperty(el,'src',{configurable:true,get:function(){return pd.get.call(el);},set:function(v){_s=v;pd.set.call(el,v);}});}catch(e){}}return el;};Object.defineProperty(window,'db',{configurable:true,set:function(v){try{window._mftt._c.push({src:_s,data:typeof v==='string'?JSON.parse(v):v});}catch(e){}Object.defineProperty(window,'db',{value:v,configurable:true,writable:true});}}); Object.defineProperty(window,'dbvd',{configurable:true,set:function(v){try{window._mftt.dbvd=typeof v==='string'?JSON.parse(v):v;}catch(e){}Object.defineProperty(window,'dbvd',{value:v,configurable:true,writable:true});}});}catch(e){}}();</script>`;
-
-// Let the page draw edge to edge on notched phones (viewport-fit=cover) and, once added to the Home Screen,
-// run full screen with a translucent status bar. iOS reads these when the page loads, so they are set here
-// and not from script.
-function patchHead(html) {
-  html = html.replace(/<meta\s+name="viewport"\s+content="([^"]*)"\s*\/?>/i,
-    (m, c) => (/viewport-fit/.test(c) ? m : `<meta name="viewport" content="${c}, viewport-fit=cover" />`));
-  if (!/apple-mobile-web-app-capable/.test(html)) {
-    html = html.replace(/<head>/i, '<head>\n\t\t<link rel="apple-touch-icon" href="/apple-touch-icon.png" />\n\t\t<meta name="apple-mobile-web-app-title" content="kashibox" />\n\t\t<meta name="apple-mobile-web-app-capable" content="yes" />\n\t\t<meta name="mobile-web-app-capable" content="yes" />' +
-      '\n\t\t<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />\n\t\t<meta name="theme-color" content="#000000" />');
-  }
-  return html;
-}
-
-function patchHtml(html) {
-  html = patchHead(html);
-  // Strip any previous patch first (idempotent)
-  html = html.replace(INTERCEPTOR + '\n\t' + ANCHOR + '\n\t' + INJECTION, ANCHOR);
-  html = html.replace(ANCHOR + '\n\t' + INJECTION, ANCHOR);
-  // Inject fresh
-  return html.replace(ANCHOR, INTERCEPTOR + '\n\t' + ANCHOR + '\n\t' + INJECTION);
-}
-
 // ── MIME types ──────────────────────────────────────────────────────────────
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -57,10 +30,9 @@ const ICONS = {
   '/kashibox-logo.svg': ['kashibox-logo.svg', 'image/svg+xml'],
 };
 
-// kashibox's own page (shell.html) is the default page now. The viewer's Archive.html (if the archive still has one)
-// stays reachable at /Archive.html, and KASHIBOX_LEGACY=on brings it back at / as well.
-const SHELL_FILE = path.join(__dirname, 'shell.html');
-const shellIsDefault = () => process.env.KASHIBOX_LEGACY !== 'on';
+// kashibox's own page (shell.html) and its script, both served from the image rather than from the archive folder
+const SHELL_FILE  = path.join(__dirname, 'shell.html');
+const SCRIPT_FILE = path.join(__dirname, 'starplayer.js');
 
 http.createServer((req, res) => {
   const pathname = url.parse(req.url).pathname;
@@ -261,9 +233,7 @@ http.createServer((req, res) => {
     res.writeHead(405); res.end('Method not allowed'); return;
   }
 
-  const isRoot   = pathname === '/' || pathname === '/Archive.html';
-
-  if (pathname === '/shell' || pathname === '/index.html' || (pathname === '/' && shellIsDefault())) {
+  if (pathname === '/' || pathname === '/index.html' || pathname === '/shell') {
     fs.readFile(SHELL_FILE, (err, html) => {
       if (err) { res.writeHead(500); res.end('shell.html missing'); return; }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
@@ -272,9 +242,16 @@ http.createServer((req, res) => {
     return;
   }
 
-  const filePath = isRoot
-    ? path.join(ARCHIVE_DIR, 'Archive.html')
-    : path.join(ARCHIVE_DIR, pathname);
+  if (pathname === '/starplayer.js') {
+    fs.readFile(SCRIPT_FILE, (err, js) => {
+      if (err) { res.writeHead(500); res.end('starplayer.js missing'); return; }
+      res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'no-cache' });
+      res.end(js);
+    });
+    return;
+  }
+
+  const filePath = path.join(ARCHIVE_DIR, pathname);
 
   // Basic path traversal guard
   if (!filePath.startsWith(path.resolve(ARCHIVE_DIR))) {
@@ -284,22 +261,7 @@ http.createServer((req, res) => {
   const ext  = path.extname(filePath).toLowerCase();
   const mime = MIME[ext] || 'application/octet-stream';
 
-  // Archive.html: read into memory, patch, send
-  if (isRoot) {
-    fs.readFile(filePath, 'utf8', (err, data) => {
-      if (err) {
-        res.writeHead(err.code === 'ENOENT' ? 404 : 500);
-        res.end(err.code === 'ENOENT' ? 'Not found' : 'Server error');
-        return;
-      }
-      const body = patchHtml(data);
-      res.writeHead(200, { 'Content-Type': mime });
-      res.end(body);
-    });
-    return;
-  }
-
-  // All other files: stream with range request support (required for video)
+  // Archive files: stream with range request support (required for video)
   fs.stat(filePath, (err, stat) => {
     if (err) {
       res.writeHead(err.code === 'ENOENT' ? 404 : 500);
