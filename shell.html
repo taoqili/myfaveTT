@@ -17,6 +17,11 @@
 				background: #333; color: #ddd; font-size: 16px;
 				font-family: -apple-system, "system-ui", "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Fira Sans", "Droid Sans", "Helvetica Neue", sans-serif;
 			}
+			/* scroll bars, as in the old viewer: slim, transparent track, grey handle */
+			::-webkit-scrollbar { width: 10px; }
+			::-webkit-scrollbar-track { background: transparent; }
+			::-webkit-scrollbar-thumb { background: rgb(102, 102, 102); border-radius: 3px; }
+			::-webkit-scrollbar-thumb:hover { background: rgb(153, 153, 153); }
 			.clickable, .pressable { cursor: pointer; }
 			.clickable:hover, .pressable:hover { filter: brightness(1.15); }
 			.pressable:active { position: relative; top: 0.5px; }
