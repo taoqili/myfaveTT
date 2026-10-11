@@ -4168,8 +4168,8 @@
     rightCenter.appendChild(bracesBtn);
     rightCenter.appendChild(lvlBtn);
     rightCenter.appendChild(groupBtn);
+    rightCenter.insertBefore(muteBtn, rightCenter.firstChild);   // mute sits at the top of the button column, above like
     ctrlLayer.appendChild(rightCenter);
-    ctrlLayer.appendChild(muteBtn);
 
     // Username above the caption in one box anchored to the bottom: with no caption the username drops down
     const metaEl = document.createElement('div');
@@ -4194,7 +4194,7 @@
         closePlayer();
         openPlayer();
       });
-      ctrlLayer.appendChild(modeBtn);
+      metaEl.insertBefore(modeBtn, metaEl.firstChild);   // Ranked/Shuffle sits above the username
     }
 
     overlay.appendChild(ctrlLayer);
@@ -7816,17 +7816,19 @@ render();
         #player-view #player-overlay-controls .player-right-center {
           right: 6px; bottom: 30px; gap: 4px; z-index: 1;
         }
-        #player-view #player-overlay-controls .player-mute-btn {
-          top: calc(var(--sp-top) + 8px); right: 6px; bottom: auto; width: 44px; height: 44px;
+        /* mute is the first button of the right-hand column, above like */
+        #player-view #player-overlay-controls .player-right-center .player-mute-btn {
+          position: static; width: 48px; height: 48px;
         }
-        #player-view #player-overlay-controls .player-mute-btn svg { width: 24px; height: 24px; }
+        #player-view #player-overlay-controls .player-right-center .player-mute-btn svg { width: 28px; height: 28px; }
         #player-view #player-overlay-controls .player-overlay-close {
           top: calc(var(--sp-top) + 8px); left: 6px; right: auto; width: 44px; height: 44px; font-size: 24px;
         }
-        #player-view #player-overlay-controls .player-feed-mode {
-          top: calc(var(--sp-top) + 14px); left: 50%; transform: translateX(-50%);
-          background: none; color: #fff; font-weight: 700; font-size: 15px;
-          text-shadow: 0 1px 4px rgba(0,0,0,.7);
+        /* Ranked / Shuffle sits at the top of the username box, above the username */
+        #player-view #player-overlay-controls .player-meta .player-feed-mode {
+          position: static; transform: none; align-self: flex-start; margin-bottom: 2px;
+          background: rgba(255,255,255,.2); color: #fff; font-weight: 700; font-size: 12px; line-height: 18px;
+          padding: 3px 11px; border-radius: 14px; text-shadow: none;
         }
 
         /* who and what, bottom-left like the reference */
