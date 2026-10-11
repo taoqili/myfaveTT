@@ -3328,6 +3328,7 @@
     return buildVideoList();
   }
 
+  let spFeedMuted = true;   // one mute setting for every phone feed and video: on until the user turns sound on
   let homeFeedPool = [];   // every video the Home feed can serve; re-ranked to keep it endless
 
   async function openPlayer() {
@@ -3878,7 +3879,7 @@
     }
 
     // ── Single fixed controls layer (stays put while videos scroll) ──────────
-    let currentMuted = true;
+    let currentMuted = spFeedMuted;
     let currentItem  = null;
     let currentVid   = null;
 
@@ -3904,6 +3905,27 @@
         thumbDownBtn.classList.remove('active');
       }
     });
+
+    // Double tap on the video: like it (never un-like), with a heart where the finger was
+    function likeFromDoubleTap(slide, x, y) {
+      if (!currentItem) return;
+      const id = currentItem.id;
+      if (!inQuickGroup(id, 'liked')) {
+        toggleQuickGroup(id, 'liked');
+        const dg = groups.find(g => g.name === 'disliked');
+        if (dg && dg.videoIds.includes(id)) { dg.videoIds = dg.videoIds.filter(v => v !== id); saveGroups(); }
+        thumbUpBtn.classList.add('active');
+        thumbDownBtn.classList.remove('active');
+      }
+      const r = slide.getBoundingClientRect();
+      const heart = document.createElement('div');
+      heart.className = 'sp-heart';
+      heart.innerHTML = '<svg viewBox="0 0 24 24" width="96" height="96" fill="#ff2d55"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>';
+      heart.style.left = (x - r.left) + 'px';
+      heart.style.top = (y - r.top) + 'px';
+      slide.appendChild(heart);
+      setTimeout(() => heart.remove(), 750);
+    }
 
     const thumbDownBtn = document.createElement('button');
     thumbDownBtn.className = 'player-ctrl-btn player-thumb-btn player-thumb-down';
@@ -3959,10 +3981,12 @@
       muteBtn.innerHTML = muteIcon(currentMuted);
       muteBtn.title = currentMuted ? 'Unmute' : 'Mute';
     };
+    paintMute();
     muteBtn.addEventListener('click', e => {
       e.stopPropagation();
       currentMuted = !currentMuted;
-      if (currentVid) currentVid.muted = currentMuted;
+      spFeedMuted = currentMuted;
+      videoEls.forEach(v => { v.muted = currentMuted; });
       paintMute();
     });
 
@@ -3975,13 +3999,15 @@
     ctrlLayer.appendChild(rightCenter);
     ctrlLayer.appendChild(muteBtn);
 
+    // Username above the caption in one box anchored to the bottom: with no caption the username drops down
+    const metaEl = document.createElement('div');
+    metaEl.className = 'player-meta';
     const authorEl  = document.createElement('div');
     authorEl.className = 'player-author';
-    ctrlLayer.appendChild(authorEl);
-
     const captionEl = document.createElement('div');
     captionEl.className = 'player-caption';
-    ctrlLayer.appendChild(captionEl);
+    metaEl.append(authorEl, captionEl);
+    ctrlLayer.appendChild(metaEl);
 
     // Home feed only: switch between the ranked order and a plain shuffle
     if (activeMobileTab === 'home' && !playerReturnTab) {
@@ -4089,7 +4115,8 @@
       p.catch(err => {
         if (vid !== currentVid || (err && err.name === 'AbortError')) return;
         if (!vid.muted) {
-          currentMuted = true;
+          currentMuted = true;   // the browser refused sound (no tap yet): fall back to muted
+          spFeedMuted = true;
           vid.muted = true;
           paintMute();
           startPlayback(vid);
@@ -4170,6 +4197,15 @@
       cover.decoding = 'async';
       cover._src = item.coverSrc;
       coverEls.push(cover);
+      // Videos that nearly fill the screen are zoomed to fill it (this also covers the notch); very wide ones stay letterboxed
+      const fit = (w, h) => {
+        const fw = feed.clientWidth, fh = feed.clientHeight;
+        if (!w || !h || !fw || !fh) return;
+        const a = fw / w, b = fh / h;
+        slide.classList.toggle('sp-fill', Math.max(a, b) / Math.min(a, b) <= 1.25);
+      };
+      cover.addEventListener('load', () => fit(cover.naturalWidth, cover.naturalHeight));
+      video.addEventListener('loadedmetadata', () => fit(video.videoWidth, video.videoHeight));
       const dropCover = () => cover.classList.add('gone');
       video.addEventListener('playing', () => {
         if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(dropCover);
@@ -4183,15 +4219,28 @@
       });
       video.addEventListener('contextmenu', e => { e.preventDefault(); video.paused ? video.play().catch(() => {}) : video.pause(); });
 
-      let _stx = 0, _sty = 0;
+      let _stx = 0, _sty = 0, _lastTap = null, _tapTimer = null;
       slide.addEventListener('touchstart', e => { _stx = e.touches[0].clientX; _sty = e.touches[0].clientY; }, { passive: true });
       slide.addEventListener('touchend', e => {
-        const dx = e.changedTouches[0].clientX - _stx;
-        const dy = e.changedTouches[0].clientY - _sty;
+        const t = e.changedTouches[0];
+        const dx = t.clientX - _stx;
+        const dy = t.clientY - _sty;
         // Tap only — overlay handles horizontal swipe, feed handles vertical scroll
         if (Math.abs(dx) < 15 && Math.abs(dy) < 15) {
-          if (video.paused) { video._userPaused = false; slide.classList.remove('sp-paused'); video.play().catch(() => {}); }
-          else { video._userPaused = true; slide.classList.add('sp-paused'); video.pause(); }
+          const now = Date.now();
+          if (_lastTap && now - _lastTap.t < 300 && Math.hypot(t.clientX - _lastTap.x, t.clientY - _lastTap.y) < 60) {
+            // second tap: a like, not a pause
+            clearTimeout(_tapTimer); _lastTap = null;
+            likeFromDoubleTap(slide, t.clientX, t.clientY);
+            return;
+          }
+          _lastTap = { t: now, x: t.clientX, y: t.clientY };
+          // single tap: pause/resume, once we know no second tap is coming
+          _tapTimer = setTimeout(() => {
+            _lastTap = null;
+            if (video.paused) { video._userPaused = false; slide.classList.remove('sp-paused'); video.play().catch(() => {}); }
+            else { video._userPaused = true; slide.classList.add('sp-paused'); video.pause(); }
+          }, 260);
         }
       }, { passive: true });
 
@@ -6685,10 +6734,10 @@ render();
       .thumb-tool.braces-on { color: #4fc3f7; }
       @media (hover: none) { .thumb-tool { opacity: .9; } }
       @media (max-width: 768px) {
-        #autotag-view { position: fixed; inset: 0; bottom: calc(77px + env(safe-area-inset-bottom, 0px)); z-index: 500; background: #0d0d0d; }
+        #autotag-view { position: fixed; inset: 0; bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px)); z-index: 500; background: #0d0d0d; }
         #autotag-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 8px; }
         #autotag-head { padding: 8px 10px; }
-        #author-view { position: fixed; inset: 0; bottom: calc(72px + env(safe-area-inset-bottom, 0px)); z-index: 3500; background: #0d0d0d; }
+        #author-view { position: fixed; inset: 0; bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px)); z-index: 3500; background: #0d0d0d; }
         .author-view-close { display: none; }   /* swipe right (or the browser's back) closes the page */
         /* the controls (play, size, sort buttons) get their own row under the title */
         #author-view-header { flex-wrap: wrap; align-items: center; row-gap: 6px; }
@@ -6901,7 +6950,7 @@ render();
         }
         .overlay-video { border-radius: 0; }
         .overlay-close { opacity: 1; }
-        #video-overlay { bottom: 72px; } /* above bottom nav */
+        #video-overlay { bottom: var(--sp-nav-base, 56px); } /* above bottom nav */
       }
 
       /* ── Player overlay ── */
@@ -7053,7 +7102,7 @@ render();
         /* ── Filter buttons: fixed bottom-right stack (like player controls) ── */
         #stars-mobile-filters {
           position: fixed;
-          bottom: calc(77px + env(safe-area-inset-bottom, 0px) + 16px);
+          bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px) + 16px);
           right: 14px;
           display: flex; flex-direction: column; gap: 10px;
           z-index: 210; pointer-events: auto;
@@ -7076,7 +7125,7 @@ render();
         /* ── Group picker: bottom sheet ── */
         #stars-mobile-groups-wrap {
           position: fixed;
-          bottom: calc(77px + env(safe-area-inset-bottom, 0px));
+          bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px));
           left: 0; right: 0;
           max-height: 52vh;
           overflow-y: auto; -webkit-overflow-scrolling: touch;
@@ -7107,7 +7156,7 @@ render();
         /* ── Recents grid (mobile) ── */
         #recents-grid-view {
           position: fixed; inset: 0;
-          bottom: calc(77px + env(safe-area-inset-bottom, 0px));
+          bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px));
           z-index: 500; background: #0d0d0d;
           flex-direction: column; overflow-y: auto;
           -webkit-overflow-scrolling: touch;
@@ -7132,7 +7181,7 @@ render();
         /* ── Recents: stats button (bottom-right, like stars filters) ── */
         #recents-stats-btn {
           position: fixed;
-          bottom: calc(77px + env(safe-area-inset-bottom, 0px) + 16px);
+          bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px) + 16px);
           right: 14px; z-index: 210;
           width: 42px; height: 42px; border-radius: 50%;
           background: rgba(20,20,20,0.82); border: 1px solid rgba(80,80,80,0.5);
@@ -7143,7 +7192,7 @@ render();
         /* ── Recents: stats bottom sheet ── */
         #recents-stats-overlay {
           position: fixed;
-          bottom: calc(77px + env(safe-area-inset-bottom, 0px));
+          bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px));
           left: 0; right: 0;
           background: rgba(13,13,13,0.97);
           padding: 14px 16px 18px; z-index: 209;
@@ -7231,7 +7280,7 @@ render();
         .sp-enter-from-left  { animation: sp-enter-from-left  0.25s cubic-bezier(0.4,0,0.2,1) both; }
 
         /* Push all page content above the fixed bottom nav */
-        body { padding-bottom: 72px !important; }
+        body { padding-bottom: var(--sp-nav-base, 56px) !important; }
         /* Stars view: fixed full-screen overlay (avoids dead space from header parent) */
         #stars-view {
           position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important;
@@ -7341,11 +7390,11 @@ render();
         /* Safe area inset for iPhone home indicator */
         #sp-mobile-nav {
           padding-bottom: calc(15px + env(safe-area-inset-bottom, 0px)) !important;
-          height: calc(77px + env(safe-area-inset-bottom, 0px)) !important;
+          height: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px)) !important;
         }
-        body { padding-bottom: calc(77px + env(safe-area-inset-bottom, 0px)) !important; }
+        body { padding-bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px)) !important; }
         #stars-view {
-          bottom: calc(77px + env(safe-area-inset-bottom, 0px)) !important;
+          bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px)) !important;
         }
       }
 
@@ -7404,7 +7453,8 @@ render();
       .sp-seek { display: none; }
       @media (max-width: 768px) {
         :root {
-          --sp-nav-h: calc(77px + env(safe-area-inset-bottom, 0px));
+          --sp-nav-base: 56px;
+          --sp-nav-h: calc(var(--sp-nav-base) + env(safe-area-inset-bottom, 0px));
           --sp-top: env(safe-area-inset-top, 0px);
         }
         html, body { background: #000; }
@@ -7413,6 +7463,7 @@ render();
         #sp-mobile-nav {
           background: #000 !important; border-top: 1px solid rgba(255,255,255,.14) !important;
           height: var(--sp-nav-h) !important;
+          padding-bottom: env(safe-area-inset-bottom, 0px) !important;   /* icons sit low, right above the home bar */
         }
         .sp-nav-btn { color: rgba(255,255,255,.55); border-top: none !important; font-weight: 600; }
         .sp-nav-btn.sp-active { color: #fff; }
@@ -7499,6 +7550,25 @@ render();
           opacity: 0; transition: opacity .12s; pointer-events: none;
         }
         .sp-seek.scrubbing .sp-seek-time { opacity: 1; }
+
+        /* zoom a little so the video fills the screen, notch included */
+        #player-view .player-slide.sp-fill .player-video, #player-view .player-slide.sp-fill .player-cover { object-fit: cover; object-position: center; }
+
+        /* username over caption in one bottom-anchored box (no caption: the username sits at the bottom) */
+        #player-view #player-overlay-controls .player-meta {
+          position: absolute; left: 14px; bottom: 32px; max-width: calc(100% - 90px);
+          display: flex; flex-direction: column; gap: 4px; pointer-events: none;
+        }
+        #player-view #player-overlay-controls .player-meta .player-author,
+        #player-view #player-overlay-controls .player-meta .player-caption { position: static; max-width: 100%; }
+        #player-view #player-overlay-controls .player-meta .player-caption:empty { display: none; }
+        .sp-heart { position: absolute; z-index: 6; pointer-events: none; transform: translate(-50%, -50%); animation: sp-heart-pop .7s ease-out forwards; filter: drop-shadow(0 2px 8px rgba(0,0,0,.45)); }
+        @keyframes sp-heart-pop {
+          0% { transform: translate(-50%, -50%) scale(.3); opacity: 0; }
+          25% { transform: translate(-50%, -50%) scale(1.15); opacity: 1; }
+          70% { transform: translate(-50%, -62%) scale(1); opacity: 1; }
+          100% { transform: translate(-50%, -85%) scale(1); opacity: 0; }
+        }
       }
     `;
     document.head.appendChild(s);
