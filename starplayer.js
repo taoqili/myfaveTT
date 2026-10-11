@@ -5443,6 +5443,40 @@ render();
     });
   }
 
+  // Accepted videos that are no longer in the tag's group (for example after an out-of-date tab overwrote the group)
+  function atMissingAccepted() {
+    if (!atData) return [];
+    const name = atGroupName(atTag);
+    return (atData.accepted || []).map(x => x.id).filter(id => !inQuickGroup(id, name));
+  }
+
+  async function atRestoreAccepted(btn, msg) {
+    const miss = atMissingAccepted();
+    if (!miss.length) return;
+    const name = atGroupName(atTag);
+    const ok = window.confirm('Add the ' + miss.length.toLocaleString() + ' videos you accepted for "' + name + '" back into that group?\n\n' +
+      'Close every other Starplayer tab and window first: an old one can overwrite this again.\n' +
+      'Only videos you accepted are added, and nothing is removed.');
+    if (!ok) return;
+    btn.disabled = true; msg.textContent = 'Restoring…';
+    let g = groups.find(x => String(x.name).trim().toLowerCase() === atTag);
+    if (!g) { g = { id: uid(), name: atTag, videoIds: [] }; groups.push(g); }
+    const have = new Set(g.videoIds);
+    miss.forEach(id => { if (!have.has(id)) g.videoIds.push(id); });
+    saveGroups();
+    await new Promise(r => setTimeout(r, 1500));                      // the save is debounced
+    try {                                                              // check that the server really has them
+      const d = await (await fetch('/api/stars', { cache: 'no-store' })).json();
+      const sg = (d.groups || []).find(x => String(x.name).trim().toLowerCase() === atTag);
+      const got = sg ? miss.filter(id => sg.videoIds.includes(id)).length : 0;
+      msg.textContent = got === miss.length
+        ? 'Restored ' + got.toLocaleString() + ' videos. "' + name + '" now has ' + sg.videoIds.length.toLocaleString() + '.'
+        : 'Only ' + got + ' of ' + miss.length + ' were saved. Close other Starplayer windows and try again.';
+    } catch (_) { msg.textContent = 'Could not confirm the save. Reload and check.'; }
+    btn.disabled = false;
+    renderAutotagView();
+  }
+
   function buildAutotagCard(item, idx, list) {
     const id = item.id;
     const coverSrc = coverSrcFor(id);
@@ -5540,7 +5574,8 @@ render();
     ['pending', 'unsure', 'accepted', 'rejected'].forEach(m => {
       const b = document.createElement('button');
       b.className = 'at-mode' + (atMode === m ? ' on' : '');
-      b.textContent = labels[m] + (counts[m] != null ? ' ' + counts[m] : '');
+      b.textContent = labels[m] + (counts[m] != null ? ' ' + counts[m] : '') + (m === 'accepted' && atMissingAccepted().length ? ' ⚠' : '');
+      if (m === 'accepted' && atMissingAccepted().length) b.title = 'Some accepted videos are not in your group. Open this view to restore them.';
       b.addEventListener('click', () => { atMode = m; renderAutotagView(); });
       modes.appendChild(b);
     });
@@ -5577,7 +5612,19 @@ render();
       fillGrid(grid, list, (it, i) => buildAutotagCard(it, i, ctx));
     }
     row2.append(buildGridControls('autotag', grid, autotagViewEl), chip);
-    autotagViewEl.append(head, grid, ...openPanels);
+    const miss = atMissingAccepted();
+    let banner = null;
+    if (miss.length && atMode === 'accepted') {
+      banner = document.createElement('div');
+      banner.id = 'at-restore';
+      const t = document.createElement('span');
+      t.textContent = miss.length.toLocaleString() + ' accepted videos are not in your "' + atGroupName(atTag) + '" group.';
+      const b = document.createElement('button'); b.className = 'at-mode on'; b.textContent = 'Restore to group';
+      const m = document.createElement('span'); m.className = 'at-note';
+      b.addEventListener('click', () => atRestoreAccepted(b, m));
+      banner.append(t, b, m);
+    }
+    autotagViewEl.append(head, ...(banner ? [banner] : []), grid, ...openPanels);
     observeGridPreviews(grid);
   }
 
@@ -6451,6 +6498,7 @@ render();
       .at-mode { background: rgba(255,255,255,.06); border: 1px solid #444; color: #999; border-radius: 12px; padding: 2px 10px; font-size: 12px; line-height: 18px; cursor: pointer; }
       .at-mode.on { color: #fff; background: rgba(255,255,255,.14); }
       #autotag-grid { flex: 1; overflow-y: auto; padding: 14px 18px; display: grid; grid-template-columns: repeat(auto-fill,minmax(150px,1fr)); gap: 14px; align-content: start; }
+      #at-restore { display: flex; align-items: center; gap: 10px; padding: 8px 18px; background: rgba(255,193,7,.12); border-bottom: 1px solid #5a4a10; font-size: 13px; flex-wrap: wrap; flex-shrink: 0; }
       #autotag-msg { grid-column: 1 / -1; color: #888; text-align: center; padding: 40px 10px; font-size: 13px; line-height: 1.6; }
       .at-score { position: absolute; bottom: 4px; left: 4px; background: rgba(0,0,0,.7); color: #ddd; border-radius: 8px; padding: 1px 7px; font-size: 11px; pointer-events: none; z-index: 2; }
       .sp-bubbles { position: absolute; left: 4px; right: 4px; bottom: 4px; z-index: 3; display: flex; flex-wrap: wrap; gap: 3px; align-items: flex-end; pointer-events: none; max-height: 70%; overflow: hidden; }
