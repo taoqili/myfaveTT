@@ -3361,12 +3361,15 @@
     engagement: 1.6,   // finishing/replaying lifts a video, skipping it quickly lowers it
     unseen: 0.4,       // a small push for videos the feed has never shown
     recent: -2.5, recentDays: 2,   // just shown: keep it out for a while
+    cooldownDays: 0.5, // a shown video goes to the back of the line for this long (x times it was shown, up to cooldownMax)
+    cooldownMax: 30,
     repeat: -0.2,      // shown many times overall
+    maxRewatch: 2,     // replays beyond this add nothing to a video's engagement score
     popularity: 0.15,  // like count from the archive, a gentle prior
-    temperature: 1.0,  // higher = more variety between runs
+    temperature: 1.6,  // higher = more variety between runs
     authorGap: 3,      // avoid the same author within this many videos
     lookahead: 25,     // how far ahead to look for a different author
-    explore: 0.1,      // chance a slot in the first 200 is given to a random unseen video
+    explore: 0.2,      // chance a slot in the first 200 is given to a random unseen video
   };
   const QUICK_POSITIVE = 'liked', QUICK_NEGATIVE = 'disliked';
 
@@ -3423,7 +3426,7 @@
       if (disliked.has(id)) sc += RANK.disliked;
       const w = watchStats[id];
       if (w && w.s) {
-        sc += RANK.engagement * Math.max(-1.2, Math.min(1.2, (0.8 * w.e - 1.2 * w.k) / (w.s + 1)));
+        sc += RANK.engagement * Math.max(-1.2, Math.min(1.2, (0.8 * Math.min(w.e, RANK.maxRewatch * w.s) - 1.2 * w.k) / (w.s + 1)));
         sc += RANK.recent * Math.exp(-((now - (w.t || 0)) / 864e5) / RANK.recentDays);
         sc += RANK.repeat * Math.log1p(w.s);
       } else sc += RANK.unseen;
@@ -3452,6 +3455,16 @@
       recent.push(scored[pick].author);
       if (recent.length > RANK.authorGap) recent.shift();
     }
+
+    // Cooldown: anything shown lately goes behind everything that wasn't, however well it scores
+    // (the longer ago it was shown, and the fewer times, the sooner it may come back)
+    const fresh = [], cooling = [];
+    out.forEach(r => {
+      const w = watchStats[r.id];
+      const days = w && w.s && w.t ? Math.min(RANK.cooldownMax, RANK.cooldownDays * w.s) : 0;
+      (days && (now - w.t) < days * 864e5 ? cooling : fresh).push(r);
+    });
+    if (cooling.length) { out.length = 0; fresh.forEach(r => out.push(r)); cooling.forEach(r => out.push(r)); }
 
     // A little exploration near the top so the feed can't lock itself in
     const pool = [];
@@ -4317,6 +4330,11 @@
     function activate(idx) {
       const vid = videoEls[idx];
       if (!vid) return;
+      // The observer can report the same slide again (drags, page pulls, layout changes): that is not a new view
+      if (visit && visit.vid === vid && currentVid === vid) {
+        if (vid.paused && !vid._userPaused) startPlayback(vid);
+        return;
+      }
       endVisit();
       coverWindow(idx);
       visit = { id: renderList[idx].id, vid, t0: Date.now(), loops: 0 };
@@ -4430,6 +4448,48 @@
       if (io) { slide.style.height = feed.clientHeight + 'px'; io.observe(slide); }   // added after the feed is live
     }
     renderList.forEach(makeSlide);
+
+    // ── Keeping loops alive (watches only the video in view) ──
+    // 1) Over the loop point the last frame is held on a canvas, so the restart never shows black.
+    // 2) iOS can leave a looping video stopped after a number of rounds: if the clock stops moving, nudge it back to life.
+    let bridge = null, clock = { v: null, t: -1, at: 0 }, kicks = 0;
+    function dropBridge() { if (bridge) { bridge.canvas.remove(); bridge = null; } }
+    const loopTimer = setInterval(() => {
+      if (!overlay.isConnected) { clearInterval(loopTimer); dropBridge(); return; }
+      const v = currentVid;
+      const hidden = !v || v._userPaused || document.hidden || authorViewOpen() || overlay.style.visibility === 'hidden' || overlay.getClientRects().length === 0;
+      if (hidden) { dropBridge(); clock.at = Date.now(); return; }
+      if (bridge && bridge.vid !== v) dropBridge();
+      const d = v.duration, t = v.currentTime;
+      if (!d || !isFinite(d)) return;
+
+      // stall watchdog: playing (or wrongly paused/ended) with a clock that is not moving
+      if (clock.v !== v || t !== clock.t) { clock = { v, t, at: Date.now() }; kicks = 0; }
+      else if (Date.now() - clock.at > 2000 && !v.parentElement.classList.contains('needs-tap') && !v.seeking) {
+        clock.at = Date.now();
+        kicks++;
+        if (kicks > 2) { try { v.load(); } catch (_) {} kicks = 0; }   // last resort: reload the file
+        try { v.currentTime = 0; } catch (_) {}
+        startPlayback(v);
+        return;
+      }
+
+      const left = d - t;
+      if (!bridge && left >= 0 && left < 0.12 && !v.paused && v.videoWidth) {
+        try {
+          const c = document.createElement('canvas');
+          c.width = v.videoWidth; c.height = v.videoHeight;
+          c.getContext('2d').drawImage(v, 0, 0);
+          c.className = 'player-video sp-bridge';
+          v.parentElement.insertBefore(c, v.nextSibling);
+          bridge = { canvas: c, vid: v, at: Date.now() };
+        } catch (_) {}
+      } else if (bridge && ((t < 0.4 && left > 0.5) || Date.now() - bridge.at > 1500)) {
+        const b = bridge; bridge = null;
+        const drop = () => b.canvas.remove();
+        if (v.requestVideoFrameCallback) { v.requestVideoFrameCallback(drop); setTimeout(drop, 300); } else setTimeout(drop, 120);
+      }
+    }, 40);
 
     // More slides as the end gets near: from the list, then (Home feed) a fresh ranking of everything
     let appending = false;

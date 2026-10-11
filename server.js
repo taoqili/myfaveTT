@@ -293,26 +293,44 @@ http.createServer((req, res) => {
     }
 
     const total = stat.size;
+    // Videos and covers never change once downloaded, so let the phone keep them: a looping video then does not
+    // go back to the server on every round. Everything else (the db files, scripts) is revalidated each time.
+    const cacheable = /\.(mp4|jpe?g|png|webp|gif)$/i.test(filePath) && !filePath.includes('.appdata');
+    const etag = `W/"${total}-${Math.floor(stat.mtimeMs)}"`;
+    const base = {
+      'Accept-Ranges': 'bytes',
+      'Content-Type':  mime,
+      'Last-Modified': stat.mtime.toUTCString(),
+      'ETag':          etag,
+      'Cache-Control': cacheable ? 'public, max-age=604800' : 'no-cache',
+    };
     const range = req.headers['range'];
 
+    if (!range && req.headers['if-none-match'] === etag) { res.writeHead(304, base); res.end(); return; }
+
+    // Stream a file section; when the client drops the request (a phone seeks, a video loops) close the file too
+    const send = (opts) => {
+      if (req.method === 'HEAD') { res.end(); return; }
+      const stream = fs.createReadStream(filePath, opts);
+      stream.on('error', () => res.destroy());
+      res.on('close', () => stream.destroy());
+      stream.pipe(res);
+    };
+
     if (range) {
-      const [startStr, endStr] = range.replace(/bytes=/, '').split('-');
-      const start = parseInt(startStr, 10);
-      const end   = endStr ? parseInt(endStr, 10) : total - 1;
-      res.writeHead(206, {
-        'Content-Range':  `bytes ${start}-${end}/${total}`,
-        'Accept-Ranges':  'bytes',
-        'Content-Length': end - start + 1,
-        'Content-Type':   mime,
-      });
-      fs.createReadStream(filePath, { start, end }).pipe(res);
+      const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+      let start = 0, end = total - 1, ok = Boolean(m) && total > 0;
+      if (ok) {
+        if (m[1] === '') { start = Math.max(0, total - parseInt(m[2] || '0', 10)); }
+        else { start = parseInt(m[1], 10); if (m[2]) end = Math.min(parseInt(m[2], 10), total - 1); }
+        ok = start <= end && start < total;
+      }
+      if (!ok) { res.writeHead(416, { 'Content-Range': `bytes */${total}` }); res.end(); return; }
+      res.writeHead(206, Object.assign({}, base, { 'Content-Range': `bytes ${start}-${end}/${total}`, 'Content-Length': end - start + 1 }));
+      send({ start, end });
     } else {
-      res.writeHead(200, {
-        'Accept-Ranges':  'bytes',
-        'Content-Length': total,
-        'Content-Type':   mime,
-      });
-      fs.createReadStream(filePath).pipe(res);
+      res.writeHead(200, Object.assign({}, base, { 'Content-Length': total }));
+      send(undefined);
     }
   });
 }).listen(PORT, () => console.log(`[starplayer] listening on http://localhost:${PORT}`));
