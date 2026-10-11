@@ -271,6 +271,9 @@ const SCHEDULE_FILE = path.join(AT_DIR, 'schedule.json');
 const HEARTBEAT_FILE = path.join(AT_DIR, 'heartbeat.json');
 const NOTIFY_TEST_FILE = path.join(AT_DIR, 'notify_test.json');
 const FRAMES_FILE = path.join(AT_DIR, 'frames.json');
+const FRAMES_PROGRESS_FILE = path.join(AT_DIR, 'frames_progress.json');
+const PROGRESS_STALE_S = 120;          // a scan that stopped reporting this long ago is not running any more
+const FRAMES_THRESHOLD = 0.95;
 const WORKER_ALIVE_S = 45;
 const MIN_REQUEST_GAP_S = 30;
 
@@ -283,9 +286,24 @@ function framesConfig() {
   };
 }
 
+// Live scan progress, written by the worker after every batch. Read from a file (not kept in the browser), so every
+// device and every page reload shows the same bar.
+function framesProgress() {
+  const p = readJson(FRAMES_PROGRESS_FILE);
+  const num = x => (typeof x === 'number' && isFinite(x) && x >= 0 ? x : 0);
+  if (!p || typeof p !== 'object') return null;
+  const total = num(p.total), covered = Math.min(num(p.covered), total);
+  const fresh = typeof p.ts === 'number' && Date.now() / 1000 - p.ts < PROGRESS_STALE_S;
+  return {
+    mode: ['off', 'trial', 'full'].includes(p.mode) ? p.mode : 'off',
+    total, covered, sessionDone: num(p.session_done), sessionTarget: num(p.session_target), rate: num(p.rate),
+    running: p.running === true && fresh, updated: num(p.ts), threshold: FRAMES_THRESHOLD,
+  };
+}
+
 function framesStatus(st) {
   const f = st && typeof st.frames === 'object' && st.frames ? st.frames : {};
-  return { config: framesConfig(), stats: f.stats || null, trial: f.trial || null };
+  return { config: framesConfig(), stats: f.stats || null, trial: f.trial || null, progress: framesProgress() };
 }
 
 function saveFramesConfig(d) {

@@ -6186,19 +6186,97 @@ render();
     return 'Idle. Last run ' + fmtAgo(r.lastOk);
   }
 
+  function fmtEta(min) {
+    if (min == null || !isFinite(min)) return '';
+    if (min < 1) return 'under a minute';
+    if (min < 90) return Math.round(min) + ' min';
+    const h = Math.floor(min / 60);
+    return h + ' h ' + Math.round(min - h * 60) + ' min';
+  }
+
+  // What to show for the video-frame scan, from the server's live progress (so it is the same on every device and survives reloads)
+  function atFramesModel() {
+    const f = atRun && atRun.frames;
+    const p = f && f.progress;
+    if (!p) return null;
+    if (p.mode === 'trial') {
+      if (!p.running || !p.sessionTarget) return null;
+      const pct = Math.min(100, 100 * p.sessionDone / p.sessionTarget);
+      return { kind: 'trial', pct, threshold: null, running: true,
+               short: 'Frame trial ' + Math.round(pct) + '% (' + p.sessionDone.toLocaleString() + ' of ' + p.sessionTarget.toLocaleString() + ' videos)',
+               long: 'Reading a sample of videos to measure whether frames help. Your tags and suggestions are not affected.' };
+    }
+    const wantsFull = f.config && f.config.mode === 'full';
+    if ((!wantsFull && !p.running) || !p.total || p.covered >= p.total) return null;
+    const pct = 100 * p.covered / p.total;
+    const rate = p.running && p.rate > 0 ? p.rate : ((f.stats && f.stats.rate) || 0);
+    const eta = rate > 0 ? fmtEta((p.total - p.covered) / rate / 60) : '';
+    const inUse = p.covered / p.total >= p.threshold;
+    return { kind: 'full', pct, threshold: p.threshold, running: p.running, covered: p.covered, total: p.total,
+             short: 'Frames ' + (pct < 10 ? pct.toFixed(1) : Math.round(pct)) + '% · ' + p.covered.toLocaleString() + ' of ' + p.total.toLocaleString() +
+                    (p.running ? (eta ? ' · about ' + eta + ' left' : '') : ' · paused until the next run'),
+             long: p.covered.toLocaleString() + ' of ' + p.total.toLocaleString() + ' videos read. ' +
+                   (p.running ? (eta ? 'About ' + eta + ' left at this speed. ' : '') : 'Waiting for the next run (Run now, or the nightly run). ') +
+                   (inUse ? 'The AI is using frames.' : 'The AI starts using frames at ' + Math.round(p.threshold * 100) + '% (the yellow mark).') };
+  }
+
+  function makeProgressBar(m, big) {
+    const bar = document.createElement('span');
+    bar.className = 'at-bar' + (big ? ' big' : '') + (m.running ? ' run' : '');
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100'); bar.setAttribute('aria-valuenow', String(Math.round(m.pct)));
+    const fill = document.createElement('i'); fill.style.width = m.pct + '%';
+    bar.appendChild(fill);
+    if (m.threshold) { const mark = document.createElement('b'); mark.style.left = (m.threshold * 100) + '%'; mark.title = 'The AI uses frames from here'; bar.appendChild(mark); }
+    return bar;
+  }
+
   function atUpdateChip() {
     const c = document.getElementById('at-run-chip');
-    if (c) c.textContent = atRun && (atRun.state !== 'idle' || !atRun.workerOnline) ? atStateText(atRun) : '';
+    if (!c) return;
+    const m = atFramesModel();
+    c.textContent = '';
+    if (m) {
+      c.appendChild(makeProgressBar(m, false));
+      c.appendChild(document.createTextNode(m.short));
+      c.title = m.long;
+    } else {
+      c.textContent = atRun && (atRun.state !== 'idle' || !atRun.workerOnline) ? atStateText(atRun) : '';
+      c.title = '';
+    }
+  }
+
+  // A thin strip on the autotagTT nav tab (and the phone's Review button) so the scan is visible from any page
+  function atUpdateStrips() {
+    const m = atFramesModel();
+    const targets = [document.querySelector('nav .autotag-tab'), document.querySelector('#sp-mobile-nav .sp-nav-btn[data-tab="review"]')];
+    targets.forEach(el => {
+      if (!el) return;
+      let i = el.querySelector(':scope > .sp-prog');
+      if (!m) { if (i) i.remove(); if ('baseTitle' in el.dataset) el.title = el.dataset.baseTitle; return; }
+      if (!i) { i = document.createElement('i'); i.className = 'sp-prog'; el.appendChild(i); }
+      i.style.width = m.pct + '%';
+      if (!('baseTitle' in el.dataset)) el.dataset.baseTitle = el.title || '';
+      el.title = (el.dataset.baseTitle ? el.dataset.baseTitle + ' · ' : '') + m.short;
+    });
   }
 
   async function atPollRun(done) {
     let was = atRun && atRun.state;
     try { atRun = await (await fetch('/api/autotag/run', { cache: 'no-store' })).json(); } catch (_) { return; }
     atUpdateChip();
+    atUpdateStrips();
     const panel = document.getElementById('at-run-panel');
     if (panel && panel._render) panel._render();
-    if (was && was !== 'idle' && atRun.state === 'idle') { aiVideos = null; await atLoad(); }   // a run just finished: refresh
+    if (was && was !== 'idle' && atRun.state === 'idle') { aiVideos = null; if (autotagTabActive) await atLoad(); }   // a run just finished: refresh
     if (done) done();
+  }
+
+  // Light background check on every page, so the progress strip is right on any device without opening the review page
+  function atGlobalLoop() {
+    const busy = atRun && (atRun.state !== 'idle' || (atRun.frames && atRun.frames.progress && atRun.frames.progress.running));
+    const delay = document.hidden ? 60000 : busy ? 5000 : 30000;
+    setTimeout(async () => { if (!document.hidden) await atPollRun(); atGlobalLoop(); }, delay);
   }
 
   function atStartPolling() {
@@ -6286,6 +6364,8 @@ render();
     const frMouthLab = document.createElement('label');
     const frMouth = document.createElement('input'); frMouth.type = 'checkbox';
     frMouthLab.append(frMouth, document.createTextNode(' Also look at the lower face (finds small details such as braces)'));
+    const frBar = document.createElement('div');
+    frBar.className = 'at-frbar';
     const frInfo = document.createElement('div');
     frInfo.className = 'at-note';
     const frTrial = document.createElement('div');
@@ -6318,11 +6398,14 @@ render();
     frMode.addEventListener('change', () => frSave(false));
     frBudget.addEventListener('change', () => frSave(true));
     frMouth.addEventListener('change', () => frSave(true));
-    fr.append(frHead, frNote, frMode, frBudget, frMouthLab, frInfo, frTrial, frMsg);
+    fr.append(frHead, frNote, frMode, frBudget, frMouthLab, frBar, frInfo, frTrial, frMsg);
     panel._renderFrames = () => {
       const f = atRun && atRun.frames;
       if (f && !frLoaded) { frMode.value = f.config.mode; frBudget.value = String(f.config.budget_min); frMouth.checked = f.config.mouth; frLoaded = true; }
-      frInfo.textContent = frEstimate();
+      const fm = atFramesModel();
+      frBar.textContent = '';
+      if (fm) frBar.appendChild(makeProgressBar(fm, true));
+      frInfo.textContent = fm ? fm.long : frEstimate();
       frTrial.innerHTML = '';
       const tr = f && f.trial;
       if (tr && Object.keys(tr).length) {
@@ -6515,6 +6598,7 @@ render();
     }
 
     syncAuthorTabs();
+    atUpdateStrips();
   }
 
   function watchNavClicks() {
@@ -6548,6 +6632,7 @@ render();
       subtree: true, childList: true, attributes: true, attributeFilter: ['src'],
     });
     scanCards();
+    if (!window._atLoopStarted) { window._atLoopStarted = true; setTimeout(atPollRun, 1500); atGlobalLoop(); }
 
     if (isMobilePlayer()) {
       setupPhoneChrome();
@@ -6782,6 +6867,14 @@ render();
       .at-run-status { font-size: 12px; color: #bbb; margin: 6px 0 10px; min-height: 16px; }
       .at-run-results { margin: 10px 0; font-size: 13px; }
       .at-run-row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; }
+      .at-bar { display: inline-block; position: relative; width: 120px; height: 6px; margin-right: 8px; background: #333; border-radius: 3px; overflow: hidden; vertical-align: middle; }
+      .at-bar.big { display: block; width: 100%; height: 10px; margin: 2px 0 6px; }
+      .at-bar i { position: absolute; top: 0; bottom: 0; left: 0; background: #4fc3f7; border-radius: 3px; transition: width .6s; }
+      .at-bar.run i { background-image: linear-gradient(90deg, rgba(255,255,255,.0), rgba(255,255,255,.25), rgba(255,255,255,.0)); background-size: 40px 100%; animation: at-shine 1.4s linear infinite; background-color: #4fc3f7; }
+      .at-bar b { position: absolute; top: 0; bottom: 0; width: 2px; background: #ffc107; }
+      @keyframes at-shine { from { background-position: -40px 0; } to { background-position: 160px 0; } }
+      nav .autotag-tab, #sp-mobile-nav .sp-nav-btn { position: relative; }
+      .sp-prog { position: absolute; left: 0; bottom: 0; height: 3px; background: #4fc3f7; border-radius: 2px; pointer-events: none; transition: width .6s; max-width: 100%; }
       #sp-sync-note { position: fixed; left: 12px; bottom: 12px; z-index: 99999; max-width: min(420px, calc(100vw - 24px)); background: #1e1e1e; border: 1px solid #555; color: #ddd; border-radius: 8px; padding: 8px 12px; font-size: 12px; line-height: 1.4; box-shadow: 0 4px 20px rgba(0,0,0,.7); cursor: pointer; display: none; }
       #sp-sync-note.warn { border-color: #f44336; background: #3a1a1a; color: #ffb4a8; }
       .at-frames { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid #333; margin-top: 10px; padding-top: 10px; font-size: 13px; }
