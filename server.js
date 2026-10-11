@@ -21,7 +21,7 @@ function patchHead(html) {
   html = html.replace(/<meta\s+name="viewport"\s+content="([^"]*)"\s*\/?>/i,
     (m, c) => (/viewport-fit/.test(c) ? m : `<meta name="viewport" content="${c}, viewport-fit=cover" />`));
   if (!/apple-mobile-web-app-capable/.test(html)) {
-    html = html.replace(/<head>/i, '<head>\n\t\t<meta name="apple-mobile-web-app-capable" content="yes" />\n\t\t<meta name="mobile-web-app-capable" content="yes" />' +
+    html = html.replace(/<head>/i, '<head>\n\t\t<link rel="apple-touch-icon" href="/apple-touch-icon.png" />\n\t\t<meta name="apple-mobile-web-app-title" content="kashibox" />\n\t\t<meta name="apple-mobile-web-app-capable" content="yes" />\n\t\t<meta name="mobile-web-app-capable" content="yes" />' +
       '\n\t\t<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />\n\t\t<meta name="theme-color" content="#000000" />');
   }
   return html;
@@ -49,8 +49,24 @@ const MIME = {
 };
 
 // ── Server ──────────────────────────────────────────────────────────────────
+// App icons (Home Screen shortcut), baked into the image next to server.js
+const ICONS = {
+  '/apple-touch-icon.png': ['kashibox-180.png', 'image/png'],
+  '/kashibox-icon-512.png': ['kashibox-512.png', 'image/png'],
+  '/kashibox-icon.svg': ['kashibox-icon.svg', 'image/svg+xml'],
+};
+
 http.createServer((req, res) => {
   const pathname = url.parse(req.url).pathname;
+
+  if (ICONS[pathname] && (req.method === 'GET' || req.method === 'HEAD')) {
+    try {
+      const body = fs.readFileSync(path.join(__dirname, 'assets', ICONS[pathname][0]));
+      res.writeHead(200, { 'Content-Type': ICONS[pathname][1], 'Cache-Control': 'public, max-age=86400', 'Content-Length': body.length });
+      res.end(req.method === 'HEAD' ? undefined : body);
+    } catch (_) { res.writeHead(404); res.end('Not found'); }
+    return;
+  }
 
   // ── Stars API ──────────────────────────────────────────────────────────────
   if (pathname === '/api/stars') {

@@ -4385,11 +4385,17 @@
         setTimeout(dropCover, 400);
       }, { once: true });
       video.addEventListener('playing', () => { slide.classList.remove('needs-tap'); });
-      video.addEventListener('timeupdate', () => { if (video === currentVid) paintSeek(); });
-      video.addEventListener('ended',   () => {
-        if (visit && visit.vid === video) visit.loops++;
-        video.currentTime = 0; video.play().catch(() => {});
+      // Looping is left to the browser (loop attribute): restarting from an 'ended' handler needs a fresh play()
+      // that iOS can refuse or leave black after a few rounds. The loop count is read from the clock wrapping round.
+      video.loop = true;
+      let lastT = 0;
+      video.addEventListener('timeupdate', () => {
+        const t = video.currentTime, d = video.duration;
+        if (d && isFinite(d) && lastT > d * 0.6 && t < lastT - d * 0.4 && visit && visit.vid === video) visit.loops++;
+        lastT = t;
+        if (video === currentVid) paintSeek();
       });
+      video.addEventListener('ended',   () => { video.currentTime = 0; video.play().catch(() => {}); });   // only if loop were ignored
       video.addEventListener('contextmenu', e => { e.preventDefault(); video.paused ? video.play().catch(() => {}) : video.pause(); });
 
       let _stx = 0, _sty = 0, _lastTap = null, _tapTimer = null;
@@ -7024,10 +7030,10 @@ render();
       .thumb-tool.braces-on { color: #4fc3f7; }
       @media (hover: none) { .thumb-tool { opacity: .9; } }
       @media (max-width: 768px) {
-        #autotag-view { position: fixed; inset: 0; bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px)); z-index: 500; background: #0d0d0d; }
+        #autotag-view { position: fixed; inset: 0; bottom: calc(var(--sp-nav-base, 56px) + var(--sp-safe-b, 0px)); z-index: 500; background: #0d0d0d; }
         #autotag-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 8px; }
         #autotag-head { padding: 8px 10px; }
-        #author-view { position: fixed; inset: 0; bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px)); z-index: 3500; background: #0d0d0d; }
+        #author-view { position: fixed; inset: 0; bottom: calc(var(--sp-nav-base, 56px) + var(--sp-safe-b, 0px)); z-index: 3500; background: #0d0d0d; }
         .author-view-close { display: none; }   /* swipe right (or the browser's back) closes the page */
         /* the controls (play, size, sort buttons) get their own row under the title */
         #author-view-header { flex-wrap: wrap; align-items: center; row-gap: 6px; }
@@ -7392,7 +7398,7 @@ render();
         /* ── Filter buttons: fixed bottom-right stack (like player controls) ── */
         #stars-mobile-filters {
           position: fixed;
-          bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px) + 16px);
+          bottom: calc(var(--sp-nav-base, 56px) + var(--sp-safe-b, 0px) + 16px);
           right: 14px;
           display: flex; flex-direction: column; gap: 10px;
           z-index: 210; pointer-events: auto;
@@ -7415,7 +7421,7 @@ render();
         /* ── Group picker: bottom sheet ── */
         #stars-mobile-groups-wrap {
           position: fixed;
-          bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px));
+          bottom: calc(var(--sp-nav-base, 56px) + var(--sp-safe-b, 0px));
           left: 0; right: 0;
           max-height: 52vh;
           overflow-y: auto; -webkit-overflow-scrolling: touch;
@@ -7446,7 +7452,7 @@ render();
         /* ── Recents grid (mobile) ── */
         #recents-grid-view {
           position: fixed; inset: 0;
-          bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px));
+          bottom: calc(var(--sp-nav-base, 56px) + var(--sp-safe-b, 0px));
           z-index: 500; background: #0d0d0d;
           flex-direction: column; overflow-y: auto;
           -webkit-overflow-scrolling: touch;
@@ -7471,7 +7477,7 @@ render();
         /* ── Recents: stats button (bottom-right, like stars filters) ── */
         #recents-stats-btn {
           position: fixed;
-          bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px) + 16px);
+          bottom: calc(var(--sp-nav-base, 56px) + var(--sp-safe-b, 0px) + 16px);
           right: 14px; z-index: 210;
           width: 42px; height: 42px; border-radius: 50%;
           background: rgba(20,20,20,0.82); border: 1px solid rgba(80,80,80,0.5);
@@ -7482,7 +7488,7 @@ render();
         /* ── Recents: stats bottom sheet ── */
         #recents-stats-overlay {
           position: fixed;
-          bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px));
+          bottom: calc(var(--sp-nav-base, 56px) + var(--sp-safe-b, 0px));
           left: 0; right: 0;
           background: rgba(13,13,13,0.97);
           padding: 14px 16px 18px; z-index: 209;
@@ -7679,12 +7685,12 @@ render();
 
         /* Safe area inset for iPhone home indicator */
         #sp-mobile-nav {
-          padding-bottom: calc(15px + env(safe-area-inset-bottom, 0px)) !important;
-          height: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px)) !important;
+          padding-bottom: calc(15px + var(--sp-safe-b, 0px)) !important;
+          height: calc(var(--sp-nav-base, 56px) + var(--sp-safe-b, 0px)) !important;
         }
-        body { padding-bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px)) !important; }
+        body { padding-bottom: calc(var(--sp-nav-base, 56px) + var(--sp-safe-b, 0px)) !important; }
         #stars-view {
-          bottom: calc(var(--sp-nav-base, 56px) + env(safe-area-inset-bottom, 0px)) !important;
+          bottom: calc(var(--sp-nav-base, 56px) + var(--sp-safe-b, 0px)) !important;
         }
       }
 
@@ -7748,7 +7754,8 @@ render();
       @media (max-width: 768px) {
         :root {
           --sp-nav-base: 56px;
-          --sp-nav-h: calc(var(--sp-nav-base) + env(safe-area-inset-bottom, 0px));
+          --sp-safe-b: max(0px, calc(env(safe-area-inset-bottom, 0px) - 18px));   /* icons sit down into the home-bar zone */
+          --sp-nav-h: calc(var(--sp-nav-base) + var(--sp-safe-b, 0px));
           --sp-top: env(safe-area-inset-top, 0px);
         }
         html, body { background: #000; }
@@ -7757,7 +7764,7 @@ render();
         #sp-mobile-nav {
           background: #000 !important; border-top: 1px solid rgba(255,255,255,.14) !important;
           height: var(--sp-nav-h) !important;
-          padding-bottom: env(safe-area-inset-bottom, 0px) !important;   /* icons sit low, right above the home bar */
+          padding-bottom: var(--sp-safe-b, 0px) !important;   /* icons sit low, right above the home bar */
         }
         .sp-nav-btn { color: rgba(255,255,255,.55); border-top: none !important; font-weight: 600; }
         .sp-nav-btn.sp-active { color: #fff; }
