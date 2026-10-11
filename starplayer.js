@@ -2619,6 +2619,7 @@
       'safe inset t/r/b/l: ' + ins,
       'inner: ' + innerWidth + 'x' + innerHeight + ' | screen: ' + screen.width + 'x' + screen.height + (vv ? ' | visual: ' + Math.round(vv.width) + 'x' + Math.round(vv.height) : ''),
       'player-view: ' + rect('#player-view') + ' | nav: ' + rect('#sp-mobile-nav'),
+      'loops: ' + ((() => { try { return JSON.parse(localStorage.getItem('sp_looplog') || '[]').slice(-5).join(' | ') || '(none yet)'; } catch (_) { return '?'; } })()),
       'ua: ' + (navigator.userAgent.match(/OS [\d_]+|Version\/[\d.]+/g) || []).join(' ')
     ];
     const box = document.createElement('div');
@@ -4246,7 +4247,7 @@
     seek.addEventListener('pointercancel', endScrub);
     ctrlLayer.appendChild(seek);
     (function seekLoop() {
-      if (!overlay.isConnected) return;
+      if (!feed.isConnected) return;
       paintSeek();
       requestAnimationFrame(seekLoop);
     })();
@@ -4335,6 +4336,7 @@
         if (vid.paused && !vid._userPaused) startPlayback(vid);
         return;
       }
+      if (currentVid && currentVid !== vid) { dropBridge(); releaseBlob(currentVid); currentVid.playbackRate = 1; }
       endVisit();
       coverWindow(idx);
       visit = { id: renderList[idx].id, vid, t0: Date.now(), loops: 0 };
@@ -4377,6 +4379,7 @@
       // Video — preload=none so only the playing one downloads
       const video = document.createElement('video');
       video.src = item.videoPath;
+      video._netSrc = item.videoPath;
       video.preload = 'none';
       video.muted = currentMuted;
       video.playsInline = true;
@@ -4414,11 +4417,41 @@
         if (video === currentVid) paintSeek();
       });
       video.addEventListener('ended',   () => { video.currentTime = 0; video.play().catch(() => {}); });   // only if loop were ignored
-      video.addEventListener('contextmenu', e => { e.preventDefault(); video.paused ? video.play().catch(() => {}) : video.pause(); });
+      video.addEventListener('contextmenu', e => e.preventDefault());   // a long press is the 2x gesture, not a menu
 
-      let _stx = 0, _sty = 0, _lastTap = null, _tapTimer = null;
-      slide.addEventListener('touchstart', e => { _stx = e.touches[0].clientX; _sty = e.touches[0].clientY; }, { passive: true });
+      let _stx = 0, _sty = 0, _lastTap = null, _tapTimer = null, _holdTimer = null, _held = false, _badge = null;
+      // Hold a finger on the video: 2x speed until it lifts
+      const endHold = () => {
+        clearTimeout(_holdTimer);
+        if (!_held) return;
+        _held = false;
+        video.playbackRate = 1;
+        if (_badge) { _badge.remove(); _badge = null; }
+      };
+      slide.addEventListener('touchstart', e => {
+        _stx = e.touches[0].clientX; _sty = e.touches[0].clientY; _held = false;
+        clearTimeout(_holdTimer);
+        if (e.touches.length !== 1) return;
+        _holdTimer = setTimeout(() => {
+          if (video.paused || video !== currentVid) return;
+          _held = true;
+          video.playbackRate = 2;
+          _badge = document.createElement('div');
+          _badge.className = 'sp-speed';
+          _badge.textContent = '▶▶ 2×';
+          slide.appendChild(_badge);
+          try { navigator.vibrate && navigator.vibrate(8); } catch (_) {}
+        }, 380);
+      }, { passive: true });
+      slide.addEventListener('touchmove', e => {
+        const t = e.touches[0];
+        if (Math.hypot(t.clientX - _stx, t.clientY - _sty) > 18) { clearTimeout(_holdTimer); endHold(); }
+      }, { passive: true });
+      slide.addEventListener('touchcancel', endHold, { passive: true });
       slide.addEventListener('touchend', e => {
+        const wasHeld = _held;
+        endHold();
+        if (wasHeld) { _lastTap = null; return; }   // lifting after a hold is not a tap
         const t = e.changedTouches[0];
         const dx = t.clientX - _stx;
         const dy = t.clientY - _sty;
@@ -4450,12 +4483,70 @@
     renderList.forEach(makeSlide);
 
     // ── Keeping loops alive (watches only the video in view) ──
-    // 1) Over the loop point the last frame is held on a canvas, so the restart never shows black.
-    // 2) iOS can leave a looping video stopped after a number of rounds: if the clock stops moving, nudge it back to life.
+    // 1) Over the loop point a still of the last frame is held on top (a canvas; the cover image if the phone hands
+    //    back a blank copy), and it only comes off once a genuinely new frame has been shown. No black gap.
+    // 2) After its first loop the video is swapped for a copy held in memory, so later loops never touch the network.
+    // 3) If the clock stops moving (iOS can stall a looping video) the video is nudged back to life.
     let bridge = null, clock = { v: null, t: -1, at: 0 }, kicks = 0;
-    function dropBridge() { if (bridge) { bridge.canvas.remove(); bridge = null; } }
+    const blobUrls = new Set();
+    function loopLog(msg) {
+      try {
+        const l = JSON.parse(localStorage.getItem('sp_looplog') || '[]');
+        l.push(new Date().toISOString().slice(14, 23) + ' ' + msg);
+        while (l.length > 8) l.shift();
+        localStorage.setItem('sp_looplog', JSON.stringify(l));
+      } catch (_) {}
+    }
+    function removeBridge(b) {
+      if (!b) return;
+      if (b.cover) { b.cover.classList.add('gone'); b.cover.style.transition = ''; } else if (b.canvas) b.canvas.remove();
+    }
+    function dropBridge() { removeBridge(bridge); bridge = null; }
+    function releaseBlob(v) {
+      if (!v || !v._blob) return;
+      const bl = v._blob; v._blob = null;
+      if (bl.url) {
+        if (bl.state === 'swapped' && v._netSrc) { v.preload = 'none'; v.src = v._netSrc; }
+        URL.revokeObjectURL(bl.url); blobUrls.delete(bl.url);
+      }
+    }
+    function startBlob(v) {
+      if (v._blob || !v._netSrc) return;
+      const bl = v._blob = { state: 'fetching' };
+      fetch(v._netSrc).then(r => (r.ok ? r.blob() : null)).then(b => {
+        if (v._blob !== bl) return;   // the video moved on while this was downloading
+        if (!b || b.size > 80e6) { v._blob = null; return; }
+        bl.url = URL.createObjectURL(b); blobUrls.add(bl.url); bl.state = 'ready';
+      }).catch(() => { if (v._blob === bl) v._blob = null; });
+    }
+    function blankCopy(c) {
+      try {
+        const t = document.createElement('canvas'); t.width = t.height = 8;
+        const x = t.getContext('2d'); x.drawImage(c, 0, 0, 8, 8);
+        const d = x.getImageData(0, 0, 8, 8).data;
+        let sum = 0; for (let i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2] + d[i + 3];
+        return sum === 0;
+      } catch (_) { return false; }
+    }
+    function dropBridgeWhenFresh(v, b) {
+      const gone = () => removeBridge(b);
+      if (v.requestVideoFrameCallback) {
+        let tries = 0;
+        const cb = (now, md) => {
+          // a frame from the end of the old round can still be in flight: wait for one from the new round
+          if (md && v.duration && md.mediaTime > v.duration * 0.5 && tries++ < 30) { v.requestVideoFrameCallback(cb); return; }
+          setTimeout(gone, 40);
+        };
+        v.requestVideoFrameCallback(cb);
+        setTimeout(gone, 1500);
+      } else setTimeout(gone, 400);
+    }
     const loopTimer = setInterval(() => {
-      if (!overlay.isConnected) { clearInterval(loopTimer); dropBridge(); return; }
+      if (!feed.isConnected) {   // this feed was replaced (the container is reused, so test the feed itself)
+        clearInterval(loopTimer); dropBridge();
+        blobUrls.forEach(u => URL.revokeObjectURL(u)); blobUrls.clear();
+        return;
+      }
       const v = currentVid;
       const hidden = !v || v._userPaused || document.hidden || authorViewOpen() || overlay.style.visibility === 'hidden' || overlay.getClientRects().length === 0;
       if (hidden) { dropBridge(); clock.at = Date.now(); return; }
@@ -4468,6 +4559,7 @@
       else if (Date.now() - clock.at > 2000 && !v.parentElement.classList.contains('needs-tap') && !v.seeking) {
         clock.at = Date.now();
         kicks++;
+        loopLog('stall kick ' + kicks);
         if (kicks > 2) { try { v.load(); } catch (_) {} kicks = 0; }   // last resort: reload the file
         try { v.currentTime = 0; } catch (_) {}
         startPlayback(v);
@@ -4475,19 +4567,34 @@
       }
 
       const left = d - t;
-      if (!bridge && left >= 0 && left < 0.12 && !v.paused && v.videoWidth) {
+      if (!bridge && left >= 0 && left < 0.15 && !v.paused && v.videoWidth) {
+        let b = null, kind = 'frame';
         try {
           const c = document.createElement('canvas');
           c.width = v.videoWidth; c.height = v.videoHeight;
           c.getContext('2d').drawImage(v, 0, 0);
-          c.className = 'player-video sp-bridge';
-          v.parentElement.insertBefore(c, v.nextSibling);
-          bridge = { canvas: c, vid: v, at: Date.now() };
+          if (blankCopy(c)) {
+            const cv = v.parentElement.querySelector('.player-cover');
+            if (cv && cv.getAttribute('src')) { cv.style.transition = 'none'; cv.classList.remove('gone'); b = { cover: cv, vid: v, at: Date.now() }; kind = 'cover'; }
+          } else {
+            c.className = 'player-video sp-bridge';
+            v.parentElement.insertBefore(c, v.nextSibling);
+            b = { canvas: c, vid: v, at: Date.now() };
+          }
         } catch (_) {}
+        bridge = b;
+        // second round onwards: play from the copy held in memory (the swap happens under the bridge)
+        let swapped = false;
+        if (b && v._blob && v._blob.state === 'ready') {
+          v._blob.state = 'swapped'; swapped = true;
+          v.src = v._blob.url; v.load(); startPlayback(v);
+        }
+        loopLog('loop ' + (b ? kind : 'no-bridge') + ' blob:' + (v._blob ? v._blob.state : '-') + (swapped ? ' swap' : ''));
       } else if (bridge && ((t < 0.4 && left > 0.5) || Date.now() - bridge.at > 1500)) {
         const b = bridge; bridge = null;
-        const drop = () => b.canvas.remove();
-        if (v.requestVideoFrameCallback) { v.requestVideoFrameCallback(drop); setTimeout(drop, 300); } else setTimeout(drop, 120);
+        v._loops = (v._loops || 0) + 1;
+        if (v._loops === 1) startBlob(v);
+        dropBridgeWhenFresh(v, b);
       }
     }, 40);
 
@@ -7913,6 +8020,12 @@ render();
           opacity: 0; transition: opacity .12s; pointer-events: none;
         }
         .sp-seek.scrubbing .sp-seek-time { opacity: 1; }
+        #player-view .player-slide { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+        .sp-speed {
+          position: absolute; top: calc(var(--sp-top, 0px) + 16px); left: 50%; transform: translateX(-50%); z-index: 7;
+          background: rgba(0,0,0,.55); color: #fff; padding: 5px 14px; border-radius: 16px;
+          font-size: 14px; font-weight: 700; pointer-events: none;
+        }
 
         /* zoom a little so the video fills the screen, notch included */
         #player-view .player-slide.sp-fill .player-video, #player-view .player-slide.sp-fill .player-cover { object-fit: cover; object-position: center; }
