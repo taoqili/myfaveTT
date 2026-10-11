@@ -1,6 +1,7 @@
 'use strict';
 const fs   = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const ARCHIVE_DIR = process.env.ARCHIVE_DIR || '/archive';
 const STARS_FILE  = path.join(ARCHIVE_DIR, 'data', '.appdata', 'stars.json');
@@ -14,6 +15,54 @@ function load() {
   } catch (_) {
     return { stars: {}, groups: [], levels: {} };
   }
+}
+
+// Revision of stars.json = hash of its bytes. A save must name the revision it was based on, so a window holding an
+// out-of-date copy can never silently overwrite newer changes (the server refuses, and the browser merges instead).
+function currentRev() {
+  try { return crypto.createHash('sha1').update(fs.readFileSync(STARS_FILE)).digest('hex').slice(0, 16); } catch (_) { return 'none'; }
+}
+
+function loadWithRev() {
+  const rev = currentRev();
+  return Object.assign(load(), { rev });
+}
+
+const HISTORY_DIR = path.join(ARCHIVE_DIR, 'data', '.appdata', 'stars-history');
+const HISTORY_KEEP = 20;
+const HISTORY_EVERY_S = 6 * 3600;
+const SHRINK_RATIO = 0.9;
+
+function memberTotal(d) {
+  return (d.groups || []).reduce((n, g) => n + (Array.isArray(g.videoIds) ? g.videoIds.length : 0), 0);
+}
+
+// Snapshot the current file before overwriting it: at least every few hours, and always before a save that removes more
+// than 10% of all group memberships. The newest HISTORY_KEEP snapshots are kept (owner-only).
+function snapshotBeforeSave(incoming) {
+  if (!fs.existsSync(STARS_FILE)) return;
+  let old;
+  try { old = JSON.parse(fs.readFileSync(STARS_FILE, 'utf8')); } catch (_) { return; }
+  if (!fs.existsSync(HISTORY_DIR)) fs.mkdirSync(HISTORY_DIR, { recursive: true, mode: 0o700 });
+  const files = fs.readdirSync(HISTORY_DIR).filter(f => /^stars-\d+(-shrink)?\.json$/.test(f)).sort();
+  const last = files.length ? parseInt(files[files.length - 1].split('-')[1], 10) : 0;
+  const shrinks = memberTotal(old) >= 50 && memberTotal(incoming) < memberTotal(old) * SHRINK_RATIO;
+  if (!shrinks && Date.now() / 1000 - last / 1000 < HISTORY_EVERY_S) return;
+  const dest = path.join(HISTORY_DIR, `stars-${Date.now()}${shrinks ? '-shrink' : ''}.json`);
+  fs.copyFileSync(STARS_FILE, dest);
+  fs.chmodSync(dest, 0o600);
+  fs.readdirSync(HISTORY_DIR).filter(f => /^stars-\d+(-shrink)?\.json$/.test(f)).sort().slice(0, -HISTORY_KEEP)
+    .forEach(f => { try { fs.unlinkSync(path.join(HISTORY_DIR, f)); } catch (_) {} });
+}
+
+// Compare-and-swap save. Node runs this synchronously, so nothing can change the file between the check and the write.
+function saveGuarded(data, rev) {
+  const cur = currentRev();
+  if (typeof rev !== 'string') return { code: 428, error: 'revision required', rev: cur };
+  if (rev !== cur) return { code: 409, error: 'stale', rev: cur };
+  try { snapshotBeforeSave(data); } catch (_) { /* a failed snapshot must not block saving */ }
+  save(data);
+  return { code: 200, ok: true, rev: currentRev() };
 }
 
 function save(data) {
@@ -295,4 +344,4 @@ function saveSchedule(d) {
   return { code: 200, ok: true };
 }
 
-module.exports = { load, save, loadSessions, saveSessions, loadAutotag, recordFeedback, loadAiTags, loadTagsConfig, saveTagsConfig, loadWatch, mergeWatch, runStatus, requestRun, saveSchedule, requestNotifyTest, saveFramesConfig };
+module.exports = { load, loadWithRev, saveGuarded, currentRev, save, loadSessions, saveSessions, loadAutotag, recordFeedback, loadAiTags, loadTagsConfig, saveTagsConfig, loadWatch, mergeWatch, runStatus, requestRun, saveSchedule, requestNotifyTest, saveFramesConfig };

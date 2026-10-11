@@ -55,9 +55,9 @@ http.createServer((req, res) => {
   // ── Stars API ──────────────────────────────────────────────────────────────
   if (pathname === '/api/stars') {
     if (req.method === 'GET') {
-      const data = dbStars.load();
+      const data = dbStars.loadWithRev();
       const body = JSON.stringify(data);
-      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(body) });
       res.end(body);
       return;
     }
@@ -67,9 +67,19 @@ http.createServer((req, res) => {
       req.on('end', () => {
         try {
           const data = JSON.parse(Buffer.concat(chunks).toString());
-          dbStars.save({ stars: data.stars || {}, groups: data.groups || [], levels: data.levels || {} });
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end('{"ok":true}');
+          let r;
+          try {
+            // Compare-and-swap: a save must name the revision it was based on (see db_stars.saveGuarded)
+            r = dbStars.saveGuarded({ stars: data.stars || {}, groups: data.groups || [], levels: data.levels || {} }, data.rev);
+          } catch (e) {
+            // e.g. the file is not writable: say so instead of pretending the save worked (no paths in the response)
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end('{"error":"could not write stars.json"}');
+            return;
+          }
+          const { code, ...rest } = r;
+          res.writeHead(code, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(rest));
         } catch (e) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end('{"error":"Invalid JSON"}');

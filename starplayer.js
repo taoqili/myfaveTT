@@ -42,17 +42,135 @@
   function saveGroupsLocal() { try { localStorage.setItem(GROUPS_KEY, JSON.stringify(groups)); } catch (_) {} }
   function saveLevelsLocal() { try { localStorage.setItem(LEVELS_KEY, JSON.stringify(levels)); } catch (_) {} }
 
+  // ── Saving to the server without ever overwriting newer changes ─────────────────────────────────────
+  // The server gives every version of stars.json a revision and refuses a save that was based on an older one. When that
+  // happens the browser fetches the latest, merges (three-way: what this window last saw, what it has now, what the
+  // server has now) and saves the merge. Additions made in any window survive; removals made here stay removed.
+  let serverRev = null;      // revision this window's data is based on
+  let baseSnap  = null;      // JSON of {stars, groups, levels} as last known to be on the server
+  let _pushing  = false;
+  let _pushAgain = false;
+  let _dirty    = false;     // local changes not yet confirmed saved
+
+  function stateSnap() { return JSON.stringify({ stars, groups, levels }); }
+
+  // Pure function (also embedded into pop-out windows via toString, so it must not use anything outside itself).
+  function merge3(base, local, theirs) {
+    function jstr(x) { return JSON.stringify(x); }
+    function mergeIds(b, l, t) {
+      var bs = new Set(b || []), ls = new Set(l || []), out = (t || []).slice(), seen = new Set(out);
+      (l || []).forEach(function (x) { if (!bs.has(x) && !seen.has(x)) { out.push(x); seen.add(x); } });   // added here
+      return out.filter(function (x) { return !(bs.has(x) && !ls.has(x)); });                            // removed here
+    }
+    function mergeMap(b, l, t) {
+      var out = {}, k;
+      b = b || {}; l = l || {}; t = t || {};
+      for (k in t) out[k] = t[k];
+      for (k in l) { if (!(k in b) || jstr(l[k]) !== jstr(b[k])) out[k] = l[k]; }   // added or changed here
+      for (k in b) { if (!(k in l)) delete out[k]; }                                  // removed here
+      return out;
+    }
+    function byId(arr) { var m = {}; (arr || []).forEach(function (g) { m[g.id] = g; }); return m; }
+    var bg = byId(base.groups), lg = byId(local.groups), tg = byId(theirs.groups), groups = [];
+    (theirs.groups || []).forEach(function (t) {
+      var l = lg[t.id], b = bg[t.id];
+      if (!l) { if (!b) groups.push(t); return; }                  // not here: created elsewhere (keep) or deleted here (drop)
+      groups.push({ id: t.id, name: b && l.name !== b.name ? l.name : t.name, videoIds: mergeIds(b && b.videoIds, l.videoIds, t.videoIds) });
+    });
+    (local.groups || []).forEach(function (l) { if (!tg[l.id] && !bg[l.id]) groups.push(l); });   // created here
+    return { stars: mergeMap(base.stars, local.stars, theirs.stars), groups: groups, levels: mergeMap(base.levels, local.levels, theirs.levels) };
+  }
+
+  let _noteEl = null;
+  function showSyncNote(text, warn) {
+    if (!document.body) return;
+    if (!_noteEl) {
+      _noteEl = document.createElement('div');
+      _noteEl.id = 'sp-sync-note';
+      _noteEl.addEventListener('click', () => { _noteEl.style.display = 'none'; });
+      document.body.appendChild(_noteEl);
+    }
+    _noteEl.textContent = text;
+    _noteEl.className = warn ? 'warn' : '';
+    _noteEl.style.display = 'block';
+    clearTimeout(_noteEl._t);
+    if (!warn) _noteEl._t = setTimeout(() => { _noteEl.style.display = 'none'; }, 5000);
+  }
+  function clearSaveWarning() { if (_noteEl && _noteEl.className === 'warn') _noteEl.style.display = 'none'; }
+
+  function applyServerState(m, rev, serverData) {
+    stars = m.stars; groups = m.groups; levels = m.levels;
+    saveStarsLocal(); saveGroupsLocal(); saveLevelsLocal();
+    serverRev = rev;
+    baseSnap = JSON.stringify({ stars: serverData.stars || {}, groups: serverData.groups || [], levels: serverData.levels || {} });
+    refreshAllButtons(); updateToggleBtn();
+    if (starsTabActive) renderStarsView();
+    if (typeof autotagTabActive !== 'undefined' && autotagTabActive) renderAutotagView();
+  }
+
+  async function reconcile() {
+    try {
+      const r = await fetch('/api/stars', { cache: 'no-store' });
+      if (!r.ok) return false;
+      const d = await r.json();
+      const base = baseSnap ? JSON.parse(baseSnap) : { stars: {}, groups: [], levels: {} };
+      const m = merge3(base, { stars, groups, levels }, { stars: d.stars || {}, groups: d.groups || [], levels: d.levels || {} });
+      applyServerState(m, d.rev, d);
+      showSyncNote('Your tags were updated in another window. Merged, nothing lost.');
+      return true;
+    } catch (_) { return false; }
+  }
+
+  async function pushState() {
+    if (!serverAvailable) return;
+    if (_pushing) { _pushAgain = true; return; }
+    _pushing = true;
+    try {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        let r;
+        try {
+          r = await fetch('/api/stars', {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stars, groups, levels, rev: serverRev }),
+          });
+        } catch (_) { showSyncNote('Cannot reach the server. Your changes are kept in this tab and will be retried.', true); return; }
+        if (r.ok) {
+          const d = await r.json();
+          serverRev = d.rev; baseSnap = stateSnap(); _dirty = false; clearSaveWarning();
+          return;
+        }
+        if (r.status === 409 || r.status === 428) { if (!(await reconcile())) break; continue; }   // out of date: merge, then save the merge
+        showSyncNote('The server could not save your changes (error ' + r.status + '). They are kept in this tab only: check the server\'s file permissions.', true);
+        return;
+      }
+      showSyncNote('Could not save: the server keeps changing. Reload this page.', true);
+    } finally {
+      _pushing = false;
+      if (_pushAgain) { _pushAgain = false; syncToServer(); }
+    }
+  }
+
   function syncToServer() {
     if (!serverAvailable) return;
+    _dirty = true;
     clearTimeout(_syncTimer);
-    _syncTimer = setTimeout(() => {
-      fetch('/api/stars', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ stars, groups, levels }),
-      }).catch(() => {});
-    }, 300);
+    _syncTimer = setTimeout(pushState, 300);
   }
+
+  // Coming back to this window: pick up changes made elsewhere before the user acts on a stale view
+  async function refreshFromServer() {
+    if (!serverAvailable || _pushing || _dirty || document.hidden) return;
+    try {
+      const r = await fetch('/api/stars', { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (d.rev === serverRev || _dirty || _pushing) return;
+      const base = baseSnap ? JSON.parse(baseSnap) : { stars: {}, groups: [], levels: {} };
+      applyServerState(merge3(base, { stars, groups, levels }, { stars: d.stars || {}, groups: d.groups || [], levels: d.levels || {} }), d.rev, d);
+    } catch (_) {}
+  }
+  window.addEventListener('focus', refreshFromServer);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshFromServer(); });
 
   function saveStars()  { saveStarsLocal();  syncToServer(); refreshToolButtons(); }
   function saveGroups() { saveGroupsLocal(); syncToServer(); refreshToolButtons(); }
@@ -75,6 +193,8 @@
       return r.json();
     }).then(data => {
       serverAvailable = true;
+      serverRev = data.rev || null;
+      baseSnap = JSON.stringify({ stars: data.stars || {}, groups: data.groups || [], levels: data.levels || {} });
       stars  = data.stars  || {};
       groups = data.groups || [];
       levels = data.levels || {};
@@ -95,12 +215,17 @@
     try {
       const ch = new BroadcastChannel('myfaveTT_popout');
       ch.onmessage = e => {
-        const { s, g, l, openAuthor } = e.data || {};
+        const { s, g, l, base, openAuthor } = e.data || {};
         if (openAuthor) { openAuthorByName(openAuthor); try { window.focus(); } catch (_) {} }
-        if (s) { stars  = s;  saveStarsLocal();  refreshAllButtons(); updateToggleBtn(); }
-        if (g) { groups = g;  saveGroupsLocal(); refreshToolButtons(); }
-        if (l) { levels = l;  saveLevelsLocal(); }
-        if (s || g || l) syncToServer();
+        // A pop-out window sends its whole copy plus the copy it started from: merge only what it changed.
+        // (Messages without a base come from an old pop-out and are ignored, so they cannot overwrite anything.)
+        if (base && (s || g || l)) {
+          const m = merge3(base, { stars: s || base.stars, groups: g || base.groups, levels: l || base.levels }, { stars, groups, levels });
+          stars = m.stars; groups = m.groups; levels = m.levels;
+          saveStarsLocal(); saveGroupsLocal(); saveLevelsLocal();
+          refreshAllButtons(); updateToggleBtn(); refreshToolButtons();
+          syncToServer();
+        }
         if (starsTabActive) renderStarsView();
       };
     } catch (_) {}
@@ -4566,11 +4691,32 @@ function ll(){return levelsData;}
 let _bc=null;
 try{_bc=new BroadcastChannel('myfaveTT_popout');}catch(_){}
 
+// Saving: the server refuses a save made from an out-of-date copy. This window keeps the copy it last saw (base) and, on a
+// conflict, merges its own changes into the server's latest instead of overwriting it.
+let rev=${JSON.stringify(serverRev)};
+let base=JSON.parse(JSON.stringify({stars:starsData,groups:groupsData,levels:levelsData}));
+const merge3=${merge3.toString()};
+let _saving=false,_again=false;
+async function putServer(){
+  if(_saving){_again=true;return;}
+  _saving=true;
+  try{
+    for(let i=0;i<4;i++){
+      let r;
+      try{r=await fetch(API,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({stars:starsData,groups:groupsData,levels:levelsData,rev})});}catch(_){return;}
+      if(r.ok){rev=(await r.json()).rev;base=JSON.parse(JSON.stringify({stars:starsData,groups:groupsData,levels:levelsData}));return;}
+      if(r.status!==409&&r.status!==428)return;
+      const d=await (await fetch(API,{cache:'no-store'})).json();
+      const theirs={stars:d.stars||{},groups:d.groups||[],levels:d.levels||{}};
+      const m=merge3(base,{stars:starsData,groups:groupsData,levels:levelsData},theirs);
+      starsData=m.stars;groupsData=m.groups;levelsData=m.levels;rev=d.rev;base=JSON.parse(JSON.stringify(theirs));
+    }
+  }finally{_saving=false;if(_again){_again=false;putServer();}}
+}
 function syncAll(s,g,l){
-  // Broadcast to main window (BroadcastChannel — most reliable cross-window path)
-  if(_bc) _bc.postMessage({s,g,l});
-  // Also hit the server directly as a safety net
-  fetch(API,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({stars:s,groups:g,levels:l})}).catch(()=>{});
+  // Tell the main window what changed (it merges this window's changes with its own), and save to the server ourselves
+  if(_bc) _bc.postMessage({s,g,l,base});
+  putServer();
 }
 function openAuthor(name){
   if(_bc) _bc.postMessage({openAuthor:name});
@@ -6437,6 +6583,7 @@ render();
     applyStars:  s  => { stars  = s;  saveStarsLocal();  refreshAllButtons(); updateToggleBtn(); if (starsTabActive) renderStarsView(); },
     applyGroups: g  => { groups = g;  saveGroupsLocal(); if (starsTabActive) renderStarsView(); },
     applyLevels: lv => { levels = lv; saveLevelsLocal(); if (starsTabActive) renderStarsView(); },
+    merge3,   // exposed for the test harness
   };
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -6635,6 +6782,8 @@ render();
       .at-run-status { font-size: 12px; color: #bbb; margin: 6px 0 10px; min-height: 16px; }
       .at-run-results { margin: 10px 0; font-size: 13px; }
       .at-run-row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; }
+      #sp-sync-note { position: fixed; left: 12px; bottom: 12px; z-index: 99999; max-width: min(420px, calc(100vw - 24px)); background: #1e1e1e; border: 1px solid #555; color: #ddd; border-radius: 8px; padding: 8px 12px; font-size: 12px; line-height: 1.4; box-shadow: 0 4px 20px rgba(0,0,0,.7); cursor: pointer; display: none; }
+      #sp-sync-note.warn { border-color: #f44336; background: #3a1a1a; color: #ffb4a8; }
       .at-frames { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid #333; margin-top: 10px; padding-top: 10px; font-size: 13px; }
       .at-frames select { background: #1e1e1e; border: 1px solid #444; border-radius: 6px; color: #ddd; padding: 3px 6px; }
       .at-run-sched { display: flex; align-items: center; gap: 8px; font-size: 13px; border-top: 1px solid #333; padding-top: 10px; }
