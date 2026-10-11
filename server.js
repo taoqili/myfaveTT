@@ -54,7 +54,13 @@ const ICONS = {
   '/apple-touch-icon.png': ['kashibox-180.png', 'image/png'],
   '/kashibox-icon-512.png': ['kashibox-512.png', 'image/png'],
   '/kashibox-icon.svg': ['kashibox-icon.svg', 'image/svg+xml'],
+  '/kashibox-logo.svg': ['kashibox-logo.svg', 'image/svg+xml'],
 };
+
+// kashibox's own page (shell.html), used instead of the viewer's Archive.html: always at /shell, and at / when
+// KASHIBOX_SHELL=on or when the archive has no Archive.html at all
+const SHELL_FILE = path.join(__dirname, 'shell.html');
+const shellIsDefault = () => process.env.KASHIBOX_SHELL === 'on' || !fs.existsSync(path.join(ARCHIVE_DIR, 'Archive.html'));
 
 http.createServer((req, res) => {
   const pathname = url.parse(req.url).pathname;
@@ -256,6 +262,15 @@ http.createServer((req, res) => {
   }
 
   const isRoot   = pathname === '/' || pathname === '/Archive.html';
+
+  if (pathname === '/shell' || (pathname === '/' && shellIsDefault())) {
+    fs.readFile(SHELL_FILE, (err, html) => {
+      if (err) { res.writeHead(500); res.end('shell.html missing'); return; }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+      res.end(html);
+    });
+    return;
+  }
 
   const filePath = isRoot
     ? path.join(ARCHIVE_DIR, 'Archive.html')

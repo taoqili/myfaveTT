@@ -1,6 +1,9 @@
 (function () {
   'use strict';
 
+  // True when kashibox serves its own page (shell.html) instead of the myfaveTT viewer's Archive.html
+  const SHELL = Boolean(window.kashiboxShell);
+
   // ═══════════════════════════════════════════════════════════════════════════
   // PERSISTENCE  (server-first with localStorage fallback)
   // ═══════════════════════════════════════════════════════════════════════════
@@ -369,6 +372,7 @@
   // { videoDescriptions, videos, authors } — app.js deletes window.db/dbvd
   // after consuming them, so the fiber is the only reliable source.
   function findArchiveData() {
+    if (SHELL) return _dbCache;   // no viewer: the database files are the data
     if (_archiveData && _archiveData.videoDescriptions) return _archiveData;
 
     const candidates = [
@@ -679,6 +683,7 @@
   }
 
   function scanCards() {
+    if (SHELL) return;
     document.querySelectorAll('div.cover').forEach(injectOrUpdateButton);
     document.querySelectorAll('div.cover').forEach(interceptCoverClick);
     applyMobileCards();
@@ -1023,6 +1028,7 @@
                      : activeMobileTab === 'stars' ? 'stars'
                      : activeMobileTab === 'recents' ? 'recents'
                      : activeMobileTab === 'review' ? 'review'
+                     : activeMobileTab === 'favs' ? 'favs'
                      : null;
       playerOpen = true;
       playerVideoList = contextList;
@@ -1363,7 +1369,7 @@
   let gridPlayAll = false;        // play every thumbnail near the viewport
   let previewsSuspended = false;  // paused while a full-screen player is open
   const canHover = typeof matchMedia === 'function' && matchMedia('(hover: hover)').matches;
-  const THUMB_DEFAULTS = { stars: 110, 'stars-m': 85, author: 220, 'author-m': 160, autotag: 150, 'autotag-m': 150 };
+  const THUMB_DEFAULTS = { stars: 110, 'stars-m': 85, author: 220, 'author-m': 160, autotag: 150, 'autotag-m': 150, likes: 220, 'likes-m': 160, favs: 220, 'favs-m': 160 };
 
   function thumbKey(page) { return isMobilePlayer() ? page + '-m' : page; }
 
@@ -1395,12 +1401,13 @@
   function sortOptions(page) {
     page = sortPage(page);
     const opts = [['latest', 'Latest'], ['popular', 'Popular'], ['oldest', 'Oldest']];
+    if (page === 'likes' || page === 'favs') return [['recent', 'Added'], ...opts];
     return page === 'autotag' || page === 'stars-ai' ? [['score', 'Best match'], ...opts] : opts;
   }
 
   function getSort(page) {
     page = sortPage(page);
-    const fallback = page === 'autotag' || page === 'stars-ai' ? 'score' : 'latest';
+    const fallback = page === 'autotag' || page === 'stars-ai' ? 'score' : (page === 'likes' || page === 'favs') ? 'recent' : 'latest';
     try {
       const v = localStorage.getItem('sp_sort_' + page);
       if (sortOptions(page).some(([k]) => k === v)) return v;
@@ -1417,7 +1424,7 @@
   function sortVideos(items, page) {
     const mode = getSort(page);
     const d = _dbCache;
-    if (mode === 'score' || !d) return items;
+    if (mode === 'score' || mode === 'recent' || !d) return items;
     const keyed = items.map((item, i) => {
       const v = d.videos[item.id];
       return { item, i, known: Boolean(v), t: v ? (v.createTime || 0) : 0, likes: v ? (v.diggCount || 0) : 0, plays: v ? (v.playCount || 0) : 0 };
@@ -1596,6 +1603,7 @@
         if (page === 'stars') renderStarsView();
         else if (page === 'author') renderAuthorView();
         else if (page === 'autotag') renderAutotagView();
+        else if (page === 'likes' || page === 'favs') renderListView();
       });
       sort.appendChild(b);
     });
@@ -1607,6 +1615,278 @@
   // ═══════════════════════════════════════════════════════════════════════════
   // STARS TAB — NAV + CONTENT
   // ═══════════════════════════════════════════════════════════════════════════
+
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // LIBRARY PAGES — Likes, Favorites and Following, built from the archive database
+  // (shell mode: these replace the pages the myfaveTT viewer used to draw)
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  let listTabKind = null;      // 'likes' | 'bookmarked' | 'following' while one of the pages is showing
+  let listViewEl  = null;
+  let listQuery   = '';
+  const listScope = { likes: 'official', bookmarked: 'official', following: 'with' };   // official | gone | all  (Following: with | everyone)
+  const LIST_PAGES = {
+    likes:      { title: 'Likes',     sort: 'likes' },
+    bookmarked: { title: 'Favorites', sort: 'favs' },
+    following:  { title: 'Following', sort: 'following' },
+  };
+
+  // Downloaded videos of a collection, newest first.
+  //   'official'  what the platform still lists (the viewer's default Likes / Favorites view)
+  //   'gone'      downloaded, but no longer in the official list
+  //   'all'       the official ones first, then the gone ones
+  function collectionItems(kind, mode) {
+    const d = _dbCache;
+    if (!d) return [];
+    const src = kind === 'likes' ? d.likes : d.bookmarked;
+    const dir = kind === 'likes' ? 'Likes' : 'Favorites';
+    const have = new Set((src && src.downloaded) || []);
+    const official = (src && src.officialList) || [];
+    const inOfficial = new Set(official);
+    mode = mode || 'all';
+    if (mode === 'official' && !official.length) mode = 'all';   // no official list yet: show everything downloaded
+    const order = [], seen = new Set();
+    if (mode !== 'gone') official.forEach(id => { if (have.has(id) && !seen.has(id)) { seen.add(id); order.push(id); } });
+    if (mode !== 'official') [...have].reverse().forEach(id => {
+      if (seen.has(id) || (mode === 'gone' && (inOfficial.has(id) || !official.length))) return;
+      seen.add(id); order.push(id);
+    });
+    const out = [];
+    for (const id of order) {
+      const v = d.videos[id];
+      if (!v) continue;
+      const a = d.authors[v.authorId];
+      out.push({
+        id, authorName: (a && a.uniqueIds && a.uniqueIds[0]) || '', desc: d.videoDescriptions[id] || '', createTime: v.createTime || 0,
+        coverSrc: `data/${dir}/covers/${id}.jpg`, videoPath: `data/${dir}/videos/${id}.mp4`,
+      });
+    }
+    return out;
+  }
+
+  // Downloaded videos per author, counted once per database load
+  let _followCounts = null;
+  function followCounts() {
+    const d = _dbCache;
+    if (_followCounts && _followCounts.src === d) return _followCounts.map;
+    const have = new Set([...((d.likes && d.likes.downloaded) || []), ...((d.bookmarked && d.bookmarked.downloaded) || [])]);
+    Object.values((d.following && d.following.authorItems) || {}).forEach(it => [...(it.inFolder || []), ...(it.disappeared || [])].forEach(id => have.add(id)));
+    const map = new Map();
+    have.forEach(id => { const v = d.videos[id]; if (v) map.set(v.authorId, (map.get(v.authorId) || 0) + 1); });
+    _followCounts = { src: d, map };
+    return map;
+  }
+
+  function followedAuthors() {
+    const d = _dbCache;
+    if (!d || !d.following) return [];
+    const f = d.following;
+    const counts = followCounts();
+    const ids = new Set((f.officialAuthorList || []).map(x => (x && typeof x === 'object') ? (x.id || x.authorId || x.uid) : x).filter(Boolean).map(String));
+    Object.keys(f.authorItems || {}).forEach(id => ids.add(id));
+    return [...ids].map(id => {
+      const a = d.authors[id] || {};
+      return { id, name: (a.uniqueIds && a.uniqueIds[0]) || '', nick: (a.nicknames && a.nicknames[0]) || '', followers: a.followerCount || 0, videos: counts.get(id) || 0 };
+    });
+  }
+
+  function fmtCount(n) {
+    if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e4 ? 0 : 1).replace(/\.0$/, '') + 'K';
+    return String(n);
+  }
+
+  function showListTab(kind) {
+    if (!LIST_PAGES[kind]) return;
+    const mobile = isMobilePlayer();
+    // Already showing this page (e.g. coming back from a video): leave the scroll position alone
+    if (listTabKind === kind && listViewEl && listViewEl.style.display !== 'none') { syncNavActive(); return; }
+    if (autotagTabActive) hideAutotagView();
+    if (logTabActive) hideLogView();
+    if (activeAuthorId) hideAuthorView(false);
+    if (starsTabActive) {
+      starsTabActive = false;
+      if (starsViewEl) { releaseGridPreviews(starsViewEl); starsViewEl.style.display = 'none'; }
+    }
+    if (!mobile) closePlayer();
+    closeVideoOverlay();
+    closePanel();
+    if (toggleBtn) toggleBtn.style.display = 'none';
+    const main = document.querySelector('main');
+    main?.style.setProperty('display', 'none');
+    if (listTabKind !== kind) { listQuery = ''; }
+    listTabKind = kind;
+    if (!listViewEl) {
+      listViewEl = document.createElement('div');
+      listViewEl.id = 'list-view';
+      if (main) main.parentNode.insertBefore(listViewEl, main); else document.body.appendChild(listViewEl);
+    }
+    listViewEl.style.display = 'flex';
+    document.body.classList.add('sp-list-open');
+    if (mobile) { activeMobileTab = 'favs'; updateMobileNavActive(); }
+    archiveDbPromise().then(() => { if (listTabKind === kind) renderListView(); }).catch(() => { if (listViewEl) listViewEl.innerHTML = '<div class="author-empty" style="padding:24px">No archive found yet. Once ttpull has downloaded something into this folder, it shows up here.</div>'; });
+    renderListView();
+    syncNavActive();
+  }
+
+  function hideListView() {
+    if (listViewEl) { releaseGridPreviews(listViewEl); listViewEl.style.display = 'none'; }
+    listTabKind = null;
+    document.body.classList.remove('sp-list-open');
+    syncNavActive();
+  }
+
+  // Which nav tab is highlighted (shell mode: the nav is kashibox's own, so nothing else keeps it in step)
+  function syncNavActive() {
+    if (!SHELL) return;
+    const nav = document.querySelector('nav');
+    if (!nav) return;
+    const sel = activeAuthorId ? null
+      : listTabKind ? ({ likes: '.likes', bookmarked: '.bookmarked', following: '.following' })[listTabKind]
+      : starsTabActive ? '.stars-tab' : logTabActive ? '.log-tab' : autotagTabActive ? '.autotag-tab' : null;
+    ['.likes', '.bookmarked', '.following', '.stars-tab', '.log-tab', '.autotag-tab'].forEach(x => {
+      nav.querySelector(x)?.classList.toggle('active', x === sel);
+    });
+  }
+
+  function renderListView() {
+    if (!listViewEl || !listTabKind) return;
+    const kind = listTabKind, meta = LIST_PAGES[kind];
+    const following = kind === 'following';
+    releaseGridPreviews(listViewEl);
+    listViewEl.innerHTML = '';
+
+    const grid = document.createElement('div');
+    grid.id = 'list-grid';
+    grid.classList.add('preview-grid');
+    if (following) grid.classList.add('follow-grid');
+
+    const header = document.createElement('div');
+    header.id = 'list-view-header';
+    const title = document.createElement('span');
+    title.className = 'stars-main-title';
+    title.textContent = meta.title;
+    const count = document.createElement('span');
+    count.className = 'stars-main-count';
+
+    // phones reach all three pages from the one Library tab
+    const seg = document.createElement('div');
+    seg.className = 'list-seg';
+    Object.entries(LIST_PAGES).forEach(([k, m]) => {
+      const b = document.createElement('button');
+      b.className = 'list-seg-btn' + (k === kind ? ' on' : '');
+      b.textContent = m.title;
+      b.addEventListener('click', () => { if (k !== listTabKind) { listTabKind = null; showListTab(k); } });
+      seg.appendChild(b);
+    });
+
+    // scope: all / disappeared (Likes, Favorites); with videos / everyone (Following)
+    const scope = document.createElement('div');
+    scope.className = 'list-scope';
+    const scopes = following ? [['with', 'With videos'], ['everyone', 'Everyone']] : [['official', 'Current'], ['gone', 'Disappeared'], ['all', 'All']];
+    scopes.forEach(([v, label]) => {
+      const b = document.createElement('button');
+      b.className = 'list-scope-btn' + (listScope[kind] === v ? ' on' : '');
+      b.textContent = label;
+      b.addEventListener('click', () => { listScope[kind] = v; scope.querySelectorAll('.list-scope-btn').forEach(x => x.classList.toggle('on', x === b)); body(); });
+      scope.appendChild(b);
+    });
+
+    const search = document.createElement('input');
+    search.className = 'list-search';
+    search.type = 'search';
+    search.placeholder = following ? 'Search accounts' : 'Search captions and usernames';
+    search.value = listQuery;
+    let searchTimer = null;
+    search.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { listQuery = search.value; body(); }, 200); });
+
+    header.append(title, count, seg, scope, search);
+    if (!following) header.appendChild(buildGridControls(meta.sort, grid, listViewEl));
+    listViewEl.appendChild(header);
+    listViewEl.appendChild(grid);
+
+    function body() {
+      releaseGridPreviews(listViewEl);
+      grid.innerHTML = '';
+      const q = listQuery.trim().toLowerCase();
+      if (!_dbCache) { grid.textContent = 'Loading…'; return; }
+      if (following) {
+        let list = followedAuthors();
+        if (listScope.following === 'with') list = list.filter(a => a.videos > 0);
+        if (q) list = list.filter(a => (a.name + ' ' + a.nick).toLowerCase().includes(q));
+        list.sort((a, b) => (b.videos - a.videos) || (b.followers - a.followers) || a.name.localeCompare(b.name));
+        count.textContent = `${list.length} account${list.length !== 1 ? 's' : ''}`;
+        if (!list.length) grid.appendChild(Object.assign(document.createElement('div'), { className: 'author-empty', textContent: 'Nothing here.' }));
+        fillGrid(grid, list, a => buildFollowCard(a));
+        return;
+      }
+      let items = collectionItems(kind, listScope[kind]);
+      if (q) items = items.filter(v => (v.desc + ' ' + v.authorName).toLowerCase().includes(q));
+      items = sortVideos(items, meta.sort);
+      count.textContent = `${items.length} video${items.length !== 1 ? 's' : ''}`;
+      if (!items.length) grid.appendChild(Object.assign(document.createElement('div'), { className: 'author-empty', textContent: q ? 'No matches.' : listScope[kind] === 'gone' ? 'No disappeared videos.' : 'Nothing downloaded yet.' }));
+      fillGrid(grid, items, (v, idx) => buildListCard(v, idx, items));
+      observeGridPreviews(grid);
+    }
+    body();
+  }
+
+  function buildListCard(v, idx, list) {
+    const card = document.createElement('div');
+    card.className = 'stars-grid-card';
+    const cover = document.createElement('div');
+    cover.className = 'stars-grid-cover';
+    attachPreview(cover, v.videoPath);
+    cover.addEventListener('click', () => openVideoOverlay(idx, list));
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.src = v.coverSrc;
+    img.onerror = () => { img.style.display = 'none'; };
+    cover.appendChild(img);
+    cover.appendChild(buildThumbTools(v.id, v.coverSrc, v.authorName, v.desc));
+    card.appendChild(cover);
+    if (v.authorName) {
+      const a = document.createElement('div');
+      a.className = 'stars-grid-author';
+      setAuthorLink(a, v.authorName);
+      card.appendChild(a);
+    }
+    if (v.desc) {
+      const dsc = document.createElement('div');
+      dsc.className = 'stars-grid-desc';
+      dsc.textContent = v.desc.length > 80 ? v.desc.slice(0, 80) + '…' : v.desc;
+      card.appendChild(dsc);
+    }
+    return card;
+  }
+
+  function buildFollowCard(a) {
+    const card = document.createElement('div');
+    card.className = 'follow-card';
+    const label = a.name || a.nick || a.id;
+    const av = document.createElement('div');
+    av.className = 'follow-avatar';
+    av.textContent = (a.nick || a.name || '?').trim().charAt(0).toUpperCase();
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.src = `data/Following/Avatars/small_${a.id}.jpg`;
+    img.onerror = () => img.remove();
+    av.appendChild(img);
+    const name = document.createElement('div');
+    name.className = 'follow-name';
+    name.textContent = a.nick || ('@' + label);
+    const sub = document.createElement('div');
+    sub.className = 'follow-sub';
+    sub.textContent = a.name ? '@' + a.name : a.id;
+    const stats = document.createElement('div');
+    stats.className = 'follow-stats';
+    stats.textContent = `${a.videos} video${a.videos !== 1 ? 's' : ''}` + (a.followers ? ` · ${fmtCount(a.followers)} followers` : '');
+    card.append(av, name, sub, stats);
+    card.classList.toggle('no-videos', !a.videos);
+    card.addEventListener('click', () => showAuthorTab(a.id, label));
+    return card;
+  }
 
   let starsTabActive = false;
   let starsViewEl    = null;
@@ -1634,6 +1914,7 @@
   }
 
   function showStarsTab() {
+    if (listTabKind) hideListView();
     if (autotagTabActive) hideAutotagView();
     if (logTabActive) hideLogView();
     if (activeAuthorId) hideAuthorView();
@@ -1660,6 +1941,7 @@
   }
 
   function showMainContent() {
+    if (listTabKind) hideListView();
     if (autotagTabActive) hideAutotagView();
     if (logTabActive) hideLogView();
     if (activeAuthorId) hideAuthorView();
@@ -2505,6 +2787,7 @@
   }
 
   function setMobileTab(tab, skipAnim) {
+    if (listTabKind && tab !== 'favs') hideListView();
     // Leaving the Home feed: remember the list and the video the user was on, so coming back resumes there
     if (tab !== 'home' && activeMobileTab === 'home' && playerOpen && !playerReturnTab && !homeStash && playerVideoList.length) {
       homeResume = { list: playerVideoList, pos: playerColumnOffsets[0] || 0, pool: homeFeedPool };
@@ -2540,11 +2823,14 @@
       hideRecentsView();
       showAutotagTab();
     } else {
-      // favs
+      // favs (the Library in shell mode: Likes, Favorites, Following)
       if (playerOpen) closePlayer();
       hideRecentsView();
-      showMainContent();
-      document.querySelector('nav div.bookmarked')?.click();
+      if (SHELL) { showListTab(listTabKind || 'bookmarked'); }
+      else {
+        showMainContent();
+        document.querySelector('nav div.bookmarked')?.click();
+      }
     }
     if (!skipAnim) {
       requestAnimationFrame(() => applySwipeEnter(getSwipeViewEl(), newIdx > oldIdx ? 'left' : 'right'));
@@ -2638,7 +2924,7 @@
       { id: 'home',    label: 'Home',    svg: '<path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/>' },
       { id: 'stars',   label: 'Stars',   svg: '<path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>' },
       { id: 'recents', label: 'Recents', svg: '<path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zm4.24 16L11 13.5V7h1.5v5.87l4.75 2.82-1.01 1.74z"/>' },
-      { id: 'favs',    label: 'Favs',    svg: '<path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>' },
+      { id: 'favs',    label: SHELL ? 'Library' : 'Favs',    svg: '<path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>' },
       { id: 'review',  label: 'Review',  svg: '<path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/>' },
     ];
     tabs.forEach(({ id, label, svg }) => {
@@ -2658,13 +2944,14 @@
     document.body.appendChild(nav);
   }
 
-  const TAB_LABELS = { home: 'Home', stars: 'Stars', recents: 'Recents', favs: 'Favs', review: 'Review' };
+  const TAB_LABELS = { home: 'Home', stars: 'Stars', recents: 'Recents', favs: SHELL ? 'Library' : 'Favs', review: 'Review' };
 
   function getSwipeViewEl() {
     if (activeMobileTab === 'home')    return playerViewEl;
     if (activeMobileTab === 'stars')   return document.getElementById('stars-view');
     if (activeMobileTab === 'recents') return recentsGridEl;
     if (activeMobileTab === 'review')  return autotagViewEl;
+    if (SHELL && activeMobileTab === 'favs') return listViewEl;
     return document.querySelector('main');
   }
 
@@ -2960,6 +3247,7 @@
   // Walk React's fiber tree from a root element to find the react-window
   // VariableSizeList and extract all video IDs from its itemKey prop.
   function extractIdsFromFiber() {
+    if (SHELL) return [];
     // Try several candidate elements for the React fiber root
     const candidates = [
       document.getElementById('archive'),
@@ -3015,6 +3303,7 @@
   // Build the video list by briefly switching to Likes then Bookmarked tabs,
   // reading IDs from the React fiber each time, then restoring the active tab.
   async function buildVideoList() {
+    if (SHELL) return [];   // the Home feed reads the database directly
     playerBuilding = true;
     const list = [];
     const seen = new Set();
@@ -3102,10 +3391,15 @@
     if (recentsGridBuilt) return;
 
     recentsGridEl.innerHTML = '<div id="recents-grid-loading">Loading…</div>';
-    document.querySelector('nav div.likes')?.click();
-    await new Promise(r => setTimeout(r, 600));
-
-    const ids = extractIdsFromFiber();
+    let ids;
+    if (SHELL) {
+      await archiveDbPromise().catch(() => {});
+      ids = collectionItems('likes', 'official').map(v => v.id);
+    } else {
+      document.querySelector('nav div.likes')?.click();
+      await new Promise(r => setTimeout(r, 600));
+      ids = extractIdsFromFiber();
+    }
     recentsGridEl.innerHTML = '';
 
     // Build context list for the video overlay (same shape as stars context)
@@ -3190,11 +3484,12 @@
         if (disappeared > 0) {
           p.appendChild(mkSpan(`⛔️ ${disappeared}`, ev => {
             ev.stopPropagation();
+            statsOverlay.classList.remove('recents-stats-open');
+            if (SHELL) { listScope.likes = 'gone'; listTabKind = null; setMobileTab('favs'); showListTab('likes'); return; }
             // Switch to Likes tab in React + dispatch disappeared view
             document.querySelector('nav div.likes')?.click();
             const dispatch = findDispatch();
             if (dispatch) dispatch({ type: 'routes/click_disappeared_video_count' });
-            statsOverlay.classList.remove('recents-stats-open');
             setMobileTab('home');
           }));
         }
@@ -5161,6 +5456,7 @@ render();
     if (activeAuthorId) return { kind: 'author', id: activeAuthorId };
     if (autotagTabActive) return { kind: 'autotag' };
     if (logTabActive) return { kind: 'log' };
+    if (listTabKind) return { kind: 'list', list: listTabKind };
     if (starsTabActive) return { kind: 'stars' };
     return { kind: 'react' };   // the app's own pages (Likes, Favorites, Following, Explain)
   }
@@ -5184,9 +5480,10 @@ render();
         if (a) { showAuthorTab(a.id, a.name, true); return; }
         break;
       }
+      case 'list':    showListTab(d.list); return;
       case 'autotag': showAutotagTab(); return;
       case 'log':     showLogTab();     return;
-      case 'react':   showMainContent(); return;   // the app keeps its own tab selected underneath
+      case 'react':   if (SHELL) break; showMainContent(); return;   // the app keeps its own tab selected underneath
     }
     showStarsTab();
   }
@@ -5213,6 +5510,7 @@ render();
       document.querySelectorAll('#player-view video').forEach(v => v.pause());
       navPush('author');
     } else {
+      if (listTabKind) hideListView();
       if (starsTabActive) {
         starsTabActive = false;
         if (starsViewEl) { releaseGridPreviews(starsViewEl); starsViewEl.style.display = 'none'; }
@@ -5795,6 +6093,7 @@ render();
 
   function showLogTab() {
     if (isMobilePlayer() || logTabActive) return;
+    if (listTabKind) hideListView();
     if (autotagTabActive) hideAutotagView();
     if (activeAuthorId) hideAuthorView();
     if (starsTabActive) {
@@ -6099,6 +6398,7 @@ render();
 
   function showAutotagTab() {
     if (autotagTabActive) return;
+    if (listTabKind && !isMobilePlayer()) hideListView();
     if (activeAuthorId) hideAuthorView();
     if (logTabActive) hideLogView();
     if (starsTabActive) {
@@ -6734,6 +7034,14 @@ render();
       if (!t.title) t.title = t.textContent.trim();
     });
 
+    // Shell mode: Likes, Favorites and Following are kashibox's own pages
+    if (SHELL) {
+      [['.likes', 'likes'], ['.bookmarked', 'bookmarked'], ['.following', 'following']].forEach(([sel, kind]) => {
+        const el = nav.querySelector(sel);
+        if (el && !el._spWired) { el._spWired = true; el.addEventListener('click', () => showListTab(kind)); }
+      });
+    }
+
     // Stars tab — after .following
     if (!nav.querySelector('.stars-tab')) {
       const following = nav.querySelector('.following');
@@ -6815,7 +7123,7 @@ render();
     nav.addEventListener('click', e => {
       const tab = e.target.closest('.pressable');
       if (!tab || playerBuilding) return; // ignore clicks while collecting video IDs
-      const isOwnTab = tab.classList.contains('stars-tab') || tab.classList.contains('author-tab') || tab.classList.contains('log-tab') || tab.classList.contains('autotag-tab');
+      const isOwnTab = (SHELL && (tab.classList.contains('likes') || tab.classList.contains('bookmarked') || tab.classList.contains('following'))) || tab.classList.contains('stars-tab') || tab.classList.contains('author-tab') || tab.classList.contains('log-tab') || tab.classList.contains('autotag-tab');
       if (!isOwnTab && (starsTabActive || activeAuthorId || logTabActive || autotagTabActive)) showMainContent();
       if (!tab.classList.contains('player-tab') && playerOpen && isMobilePlayer()) closePlayer();
     });
@@ -6836,10 +7144,12 @@ render();
     const root = document.getElementById('archive');
     if (!root) { setTimeout(startObserving, 300); return; }
 
-    new MutationObserver(scheduleScan).observe(root, {
-      subtree: true, childList: true, attributes: true, attributeFilter: ['src'],
-    });
-    scanCards();
+    if (!SHELL) {
+      new MutationObserver(scheduleScan).observe(root, {
+        subtree: true, childList: true, attributes: true, attributeFilter: ['src'],
+      });
+      scanCards();
+    }
     if (!window._atLoopStarted) { window._atLoopStarted = true; setTimeout(atPollRun, 1500); atGlobalLoop(); }
 
     if (isMobilePlayer()) {
@@ -7210,6 +7520,28 @@ render();
         #author-view-header .stars-main-count, #author-view-header .grid-controls { flex-shrink: 0; }
         #author-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 8px; }
       }
+
+
+      /* ── Library pages (Likes, Favorites, Following) ── */
+      #list-view { display: none; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+      #list-view-header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 18px 10px; flex-shrink: 0; border-bottom: 1px solid #333; }
+      #list-view-header .stars-main-title { margin-right: 2px; }
+      .list-seg { display: none; }
+      .list-seg-btn, .list-scope-btn { background: rgba(255,255,255,.08); border: none; color: #bbb; padding: 4px 11px; font-size: 12px; cursor: pointer; }
+      .list-seg-btn.on, .list-scope-btn.on { background: rgba(255,255,255,.22); color: #fff; }
+      .list-scope { display: inline-flex; border-radius: 12px; overflow: hidden; border: 1px solid #444; }
+      .list-seg { border-radius: 14px; overflow: hidden; border: 1px solid #444; }
+      .list-search { flex: 1 1 160px; max-width: 280px; min-width: 120px; background: #444; border: 1px solid #303030; border-radius: 5px; color: #ddd; font-size: 14px; padding: 4px 8px; outline: none; }
+      #list-grid { flex: 1; overflow-y: auto; padding: 14px 18px; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; align-content: start; }
+      #list-grid.follow-grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+      .follow-card { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 3px; padding: 16px 10px 14px; background: #3a3a3a; border-radius: 10px; cursor: pointer; transition: background .12s; min-width: 0; }
+      .follow-card:hover { background: #444; }
+      .follow-card.no-videos { opacity: .6; }
+      .follow-avatar { position: relative; width: 84px; height: 84px; border-radius: 50%; overflow: hidden; background: #555; color: #ddd; font-size: 32px; font-weight: 700; display: flex; align-items: center; justify-content: center; margin-bottom: 6px; }
+      .follow-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+      .follow-name { font-size: 14px; font-weight: 600; color: #eee; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .follow-sub { font-size: 12px; color: #999; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .follow-stats { font-size: 11px; color: #777; }
 
       /* ── Stars view ── */
       #stars-view { display:none; flex-direction:row; flex:1; min-height:0; overflow:hidden; }
@@ -8020,6 +8352,16 @@ render();
           opacity: 0; transition: opacity .12s; pointer-events: none;
         }
         .sp-seek.scrubbing .sp-seek-time { opacity: 1; }
+
+        /* Library pages on phones: a full-screen page above the tab bar */
+        #list-view { position: fixed; inset: 0; bottom: var(--sp-nav-h) !important; padding-top: var(--sp-top); box-sizing: border-box; z-index: 500; background: #0d0d0d; }
+        .list-seg { display: inline-flex; flex: 0 0 100%; order: 2; }
+        .list-seg-btn { flex: 1; padding: 6px 4px; font-size: 13px; }
+        #list-view-header .list-scope { order: 3; flex-wrap: nowrap; }
+        #list-view-header .list-search { order: 4; flex: 1 1 100%; max-width: none; }
+        #list-view-header .grid-controls { order: 5; flex: 0 0 100%; }
+        #list-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 8px; }
+        #list-grid.follow-grid { grid-template-columns: repeat(2, 1fr); }
         #player-view .player-slide { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
         .sp-speed {
           position: absolute; top: calc(var(--sp-top, 0px) + 16px); left: 50%; transform: translateX(-50%); z-index: 7;
