@@ -2380,6 +2380,10 @@
   }
 
   function setMobileTab(tab, skipAnim) {
+    // Leaving the Home feed: remember the list and the video the user was on, so coming back resumes there
+    if (tab !== 'home' && activeMobileTab === 'home' && playerOpen && !playerReturnTab && !homeStash && playerVideoList.length) {
+      homeResume = { list: playerVideoList, pos: playerColumnOffsets[0] || 0, pool: homeFeedPool };
+    }
     if (homeStash) {
       if (playerOpen) closePlayer();
       if (tab === 'home') restoreHomeStash(); else dropHomeStash();
@@ -3329,6 +3333,7 @@
   }
 
   let spFeedMuted = true;   // one mute setting for every phone feed and video: on until the user turns sound on
+  let homeResume = null;   // { list, pos, pool }: where the Home feed was when the user left it
   let homeFeedPool = [];   // every video the Home feed can serve; re-ranked to keep it endless
 
   async function openPlayer() {
@@ -3339,6 +3344,13 @@
     playerOpen = true;
     activeMobileTab = 'home'; updateMobileNavActive();
     showMobilePlayerLoading();
+    if (homeResume && !playerStartId) {   // coming back to Home: same list, same video
+      const r = homeResume; homeResume = null;
+      playerVideoList = r.list; homeFeedPool = r.pool; playerColumnOffsets = [r.pos];
+      renderMobilePlayerContent();
+      return;
+    }
+    homeResume = null;
     playerVideoList = await buildHomeList();
     if (!playerOpen) { hideMobilePlayerView(); return; }
     // If a specific video was requested (e.g. tapped from recents grid), put it first
@@ -4018,6 +4030,7 @@
       modeBtn.addEventListener('click', e => {
         e.stopPropagation();
         try { localStorage.setItem('sp_feed_mode', feedMode() === 'ranked' ? 'shuffle' : 'ranked'); } catch (_) {}
+        homeResume = null;   // a new order starts from the top
         closePlayer();
         openPlayer();
       });

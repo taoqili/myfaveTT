@@ -14,7 +14,21 @@ const ANCHOR    = '<script src="data/.appdata/app.js"></script>';
 const INJECTION = '<script src="data/.appdata/starplayer.js"></script>';
 const INTERCEPTOR = `<script>!function(){try{window._mftt={_c:[],dbvd:null};var _s='';var _oc=document.createElement.bind(document);document.createElement=function(t){var el=_oc(t);if((t+'').toLowerCase()==='script'){try{var pd=Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype,'src');if(pd&&pd.set)Object.defineProperty(el,'src',{configurable:true,get:function(){return pd.get.call(el);},set:function(v){_s=v;pd.set.call(el,v);}});}catch(e){}}return el;};Object.defineProperty(window,'db',{configurable:true,set:function(v){try{window._mftt._c.push({src:_s,data:typeof v==='string'?JSON.parse(v):v});}catch(e){}Object.defineProperty(window,'db',{value:v,configurable:true,writable:true});}}); Object.defineProperty(window,'dbvd',{configurable:true,set:function(v){try{window._mftt.dbvd=typeof v==='string'?JSON.parse(v):v;}catch(e){}Object.defineProperty(window,'dbvd',{value:v,configurable:true,writable:true});}});}catch(e){}}();</script>`;
 
+// Let the page draw edge to edge on notched phones (viewport-fit=cover) and, once added to the Home Screen,
+// run full screen with a translucent status bar. iOS reads these when the page loads, so they are set here
+// and not from script.
+function patchHead(html) {
+  html = html.replace(/<meta\s+name="viewport"\s+content="([^"]*)"\s*\/?>/i,
+    (m, c) => (/viewport-fit/.test(c) ? m : `<meta name="viewport" content="${c}, viewport-fit=cover" />`));
+  if (!/apple-mobile-web-app-capable/.test(html)) {
+    html = html.replace(/<head>/i, '<head>\n\t\t<meta name="apple-mobile-web-app-capable" content="yes" />\n\t\t<meta name="mobile-web-app-capable" content="yes" />' +
+      '\n\t\t<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />\n\t\t<meta name="theme-color" content="#000000" />');
+  }
+  return html;
+}
+
 function patchHtml(html) {
+  html = patchHead(html);
   // Strip any previous patch first (idempotent)
   html = html.replace(INTERCEPTOR + '\n\t' + ANCHOR + '\n\t' + INJECTION, ANCHOR);
   html = html.replace(ANCHOR + '\n\t' + INJECTION, ANCHOR);
